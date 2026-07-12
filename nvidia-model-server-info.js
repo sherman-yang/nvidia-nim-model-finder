@@ -12,7 +12,7 @@ const API_BASE_URL = "https://integrate.api.nvidia.com/v1";
 const REQUEST_TIMEOUT_MS = Number(process.env.REQUEST_TIMEOUT_MS || 20000);
 const MAX_CONCURRENCY = Math.max(1, Number(process.env.MAX_CONCURRENCY || 12));
 const CACHE_TTL_MS = Math.max(1000, Number(process.env.CACHE_TTL_MS || 5 * 60 * 1000));
-const PROBE_CACHE_SCHEMA_VERSION = 3;
+const PROBE_CACHE_SCHEMA_VERSION = 4;
 // Sole authority on NVIDIA model-invocation probe call rate. Every live probe
 // request to /v1/chat/completions goes through reserveProbeSlot before fetch.
 // The default is intentionally below NVIDIA's 40 RPM cap. Do not replace this
@@ -32,7 +32,6 @@ const PROBE_MIN_INTERVAL_MS = Math.max(
   NVIDIA_RATE_LIMIT_MIN_INTERVAL_MS,
   getPositiveNumber(process.env.PROBE_MIN_INTERVAL_MS, Math.ceil(60000 / PROBE_RATE_LIMIT_RPM))
 );
-const PROBE_TIMEOUT_MS = Math.max(1000, Number(process.env.PROBE_TIMEOUT_MS || 15000));
 const PROBE_MAX_429_RETRIES = Math.max(0, Number(process.env.PROBE_MAX_429_RETRIES || 2));
 const PROBE_429_BACKOFF_MS = Math.max(1000, Number(process.env.PROBE_429_BACKOFF_MS || 10000));
 // Probes stream responses. The per-attempt timeout below is treated as an
@@ -44,17 +43,16 @@ const PROBE_STREAM_HARD_TIMEOUT_MS = Math.max(
   10000,
   Number(process.env.PROBE_STREAM_HARD_TIMEOUT_MS || 300000)
 );
-const AVAILABILITY_PROBE_MAX_TOKENS = Math.max(
+// The only availability failure a bigger max_tokens can fix is a "max_tokens
+// is required" rejection of the initial no-max_tokens attempt, so the ladder
+// is exactly two attempts: no max_tokens, then this fallback budget.
+const AVAILABILITY_FALLBACK_MAX_TOKENS = Math.max(
   1,
-  Number(process.env.AVAILABILITY_PROBE_MAX_TOKENS || 256 * 1024)
+  Number(process.env.AVAILABILITY_FALLBACK_MAX_TOKENS || 4096)
 );
 const AVAILABILITY_INITIAL_TIMEOUT_MS = Math.max(
   1000,
   Number(process.env.AVAILABILITY_INITIAL_TIMEOUT_MS || 30000)
-);
-const AVAILABILITY_FALLBACK_TIMEOUT_MS = Math.max(
-  AVAILABILITY_INITIAL_TIMEOUT_MS,
-  Number(process.env.AVAILABILITY_FALLBACK_TIMEOUT_MS || 120000)
 );
 const OUTPUT_LIMIT_MAX_TOKENS = Math.max(1, Number(process.env.OUTPUT_LIMIT_MAX_TOKENS || 99999999));
 const OUTPUT_LIMIT_INITIAL_TIMEOUT_MS = Math.max(
@@ -81,20 +79,19 @@ const cache = {
 let probeRateLimitChain = Promise.resolve();
 let nextProbeSlotAt = 0;
 
-const AVAILABILITY_TOKEN_STEPS = buildTokenStepList(
-  process.env.AVAILABILITY_TOKEN_STEPS,
-  [4096, 16384, 65536, AVAILABILITY_PROBE_MAX_TOKENS],
-  AVAILABILITY_PROBE_MAX_TOKENS
-);
 const TOOL_SUPPORT_PROMPT =
   "Call the tool exactly once with location set to Calgary. Do not answer normally. Return immediately with the tool call and no extra reasoning.";
+// Budget ladders are sized so the worst case fits exactly inside
+// TOOL_SUPPORT_MAX_ATTEMPTS with every request variant getting a turn:
+// tools-only [128, 2048, null] = 3, forced/auto [512, null] = 2 each,
+// legacy [512] = 1 → 8 total.
 const TOOL_SUPPORT_TOKEN_BUDGETS = buildTokenStepList(
   process.env.TOOL_SUPPORT_TOKEN_BUDGETS,
-  [128, 512, 2048, 8192]
+  [128, 2048]
 );
 const TOOL_SUPPORT_SECONDARY_TOKEN_BUDGETS = buildTokenStepList(
   process.env.TOOL_SUPPORT_SECONDARY_TOKEN_BUDGETS,
-  [512, 2048]
+  [512]
 );
 const TOOL_SUPPORT_LEGACY_TOKEN_BUDGETS = buildTokenStepList(
   process.env.TOOL_SUPPORT_LEGACY_TOKEN_BUDGETS,
@@ -109,22 +106,26 @@ const TOOL_SUPPORT_FALLBACK_TIMEOUT_MS = Math.max(
   TOOL_SUPPORT_INITIAL_TIMEOUT_MS,
   Number(process.env.TOOL_SUPPORT_FALLBACK_TIMEOUT_MS || 120000)
 );
-const METADATA_CONTEXT_KEY_CANDIDATES = [
-  "context_length",
-  "contextlength",
-  "context_window",
-  "contextwindow",
-  "max_input_tokens",
-  "maxinputtokens",
-  "input_token_limit"
-];
-const METADATA_OUTPUT_KEY_CANDIDATES = [
-  "max_output_tokens",
-  "maxoutputtokens",
-  "output_token_limit",
-  "max_tokens",
-  "completion_token_limit"
-];
+// Capability probes (structured output, forced/parallel tool calls, vision).
+// One request each, all paced by the same global probe rate limiter.
+const CAPS_PROBE_MAX_TOKENS = Math.max(1, Number(process.env.CAPS_PROBE_MAX_TOKENS || 2048));
+const CAPS_PROBE_TIMEOUT_MS = Math.max(1000, Number(process.env.CAPS_PROBE_TIMEOUT_MS || 60000));
+const CAPS_JSON_SCHEMA = {
+  type: "object",
+  properties: {
+    city: { type: "string" }
+  },
+  required: ["city"],
+  additionalProperties: false
+};
+const CAPS_STRUCTURED_PROMPT =
+  'Return a JSON object with a single key "city" whose value is "Calgary". Return only the JSON object.';
+const CAPS_PARALLEL_PROMPT =
+  "Get the current weather for BOTH Calgary and Toronto by calling the get_weather tool twice - one call per city. Do not answer in text.";
+const CAPS_VISION_PROMPT = "What color is this image? Answer with one word.";
+// 1x1 red pixel PNG
+const CAPS_TINY_IMAGE_DATA_URI =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 const TOOL_SUPPORT_FUNCTION_SCHEMA = {
   name: "get_weather",
   description: "Get weather for a location.",
@@ -693,26 +694,6 @@ function flattenObject(source, target, prefix) {
   }
 }
 
-function findValueByKeyCandidates(obj, candidates, { keyPrefix = "" } = {}) {
-  const keys = Object.keys(obj);
-  for (const key of keys) {
-    if (keyPrefix && !key.startsWith(keyPrefix)) {
-      continue;
-    }
-
-    const lowered = key.toLowerCase();
-
-    // We only care about the inner key name if it's formatted like `metadata.foo`
-    const effectiveKey = lowered.includes(".") ? lowered.split(".").pop() : lowered;
-
-    if (candidates.some((c) => effectiveKey.includes(c))) {
-      const val = obj[key];
-      if (val !== null && val !== undefined && val !== "") return val;
-    }
-  }
-  return null;
-}
-
 function parseTokenCount(value) {
   if (typeof value === "number" && Number.isFinite(value) && value > 0) {
     return Math.round(value);
@@ -758,33 +739,6 @@ function parseTokenCount(value) {
   return null;
 }
 
-function getCachedMetadataTokenHints(modelId) {
-  const rows = cache.payload && Array.isArray(cache.payload.rows) ? cache.payload.rows : null;
-  if (!rows) {
-    return {
-      contextLength: null,
-      maxOutputTokens: null
-    };
-  }
-
-  const row = rows.find((item) => item.modelId === modelId);
-  if (!row) {
-    return {
-      contextLength: null,
-      maxOutputTokens: null
-    };
-  }
-
-  return {
-    contextLength: parseTokenCount(
-      findValueByKeyCandidates(row, METADATA_CONTEXT_KEY_CANDIDATES, { keyPrefix: "metadata." })
-    ),
-    maxOutputTokens: parseTokenCount(
-      findValueByKeyCandidates(row, METADATA_OUTPUT_KEY_CANDIDATES, { keyPrefix: "metadata." })
-    )
-  };
-}
-
 function toRow(listModel, metadata) {
   const { publisher, modelName } = splitModelId(listModel.id);
   const row = {
@@ -797,23 +751,12 @@ function toRow(listModel, metadata) {
   delete row["metadata.created"];
   delete row["metadata.owned_by"];
 
-  row.contextLength = findValueByKeyCandidates(row, [
-    "context_length",
-    "contextlength",
-    "context_window",
-    "contextwindow",
-    "max_input_tokens",
-    "maxinputtokens",
-    "input_token_limit"
-  ]) || "Not Tested";
-
-  row.maxOutputTokens = findValueByKeyCandidates(row, [
-    "max_output_tokens",
-    "maxoutputtokens",
-    "output_token_limit",
-    "max_tokens",
-    "completion_token_limit"
-  ]) || "Not Tested";
+  // The hosted /v1/models metadata carries no token-limit fields (verified:
+  // only id/object/created/owned_by), so both limits start as placeholders and
+  // are filled from model_specs.json and the live limits probe.
+  row.contextLength = "Not Tested";
+  row.deployedContextLength = ""; // Deployed max_model_len learned from the live limits probe
+  row.maxOutputTokens = "Not Tested";
 
   row.labels = ""; // Populated from model_specs.json when available; comma-joined plain tags
   row.liveTest = "Test"; // Placeholder for the frontend button
@@ -824,9 +767,19 @@ function toRow(listModel, metadata) {
   row.toolSupportSummary = ""; // Internal summary kept for diagnostics/tooltips
   row.availabilityStatus = ""; // Internal classification of the latest availability probe
   row.availabilitySummary = ""; // Internal availability diagnostics kept out of the table
+  row.reasoningExposure = ""; // How reasoning output surfaced during the availability probe
   row.maxOutputTokensSource = ""; // Internal max-output source for tooltips
   row.maxOutputTokensStatus = ""; // Internal max-output probe classification
   row.maxOutputTokensSummary = ""; // Internal max-output diagnostics
+  row.structuredOutput = ""; // Capability probe: response_format / nvext guided JSON
+  row.structuredOutputDetail = ""; // Internal capability diagnostics
+  row.parallelToolCalls = ""; // Capability probe: >=2 tool calls in one response
+  row.parallelToolCallsDetail = ""; // Internal capability diagnostics
+  row.toolChoiceRequired = ""; // Capability probe: tool_choice:"required" honored
+  row.toolChoiceRequiredDetail = ""; // Internal capability diagnostics
+  row.visionSupport = ""; // Capability probe: image_url input accepted (image-modality models)
+  row.visionSupportDetail = ""; // Internal capability diagnostics
+  row.capsChecked = false; // Internal marker: capability probes completed
   row.rateLimited = false; // Internal marker for non-terminal 429 probe results
   row.testedAt = ""; // Populated by live test
 
@@ -1027,9 +980,15 @@ function buildColumns(rows) {
     "publisher",
     "labels",
     "contextLength",
+    "deployedContextLength",
     "maxOutputTokens",
     "latencyMs",
     "toolSupport",
+    "reasoningExposure",
+    "structuredOutput",
+    "parallelToolCalls",
+    "toolChoiceRequired",
+    "visionSupport",
     "testedAt"
   ];
 
@@ -1045,6 +1004,11 @@ function buildColumns(rows) {
     "maxOutputTokensSource",
     "maxOutputTokensStatus",
     "maxOutputTokensSummary",
+    "structuredOutputDetail",
+    "parallelToolCallsDetail",
+    "toolChoiceRequiredDetail",
+    "visionSupportDetail",
+    "capsChecked",
     "probeSchemaVersion",
     "probeConfig",
     "rateLimited",
@@ -1132,6 +1096,7 @@ async function loadModelsWithMetadata({ forceRefresh = false } = {}) {
           if (typeof row.maxOutputTokens !== "number" && tc.maxOutputTokens != null) {
             row.maxOutputTokens = tc.maxOutputTokens;
           }
+          row.deployedContextLength = tc.deployedContextLength ?? "";
           row.latencyMs = tc.latencyMs >= 0 ? tc.latencyMs : "";
           row.toolSupport = tc.toolSupportChecked ? Boolean(tc.toolSupport) : "";
           row.toolSupportChecked = Boolean(tc.toolSupportChecked);
@@ -1139,26 +1104,41 @@ async function loadModelsWithMetadata({ forceRefresh = false } = {}) {
           row.toolSupportSummary = tc.toolSupportSummary || "";
           row.availabilityStatus = tc.availabilityStatus || "";
           row.availabilitySummary = tc.availabilitySummary || "";
+          row.reasoningExposure = tc.reasoningExposure || "";
           row.maxOutputTokensSource = tc.maxOutputTokensSource || "";
           row.maxOutputTokensStatus = tc.maxOutputTokensStatus || "";
           row.maxOutputTokensSummary = tc.maxOutputTokensSummary || "";
+          row.structuredOutput = tc.structuredOutput ?? "";
+          row.structuredOutputDetail = tc.structuredOutputDetail || "";
+          row.parallelToolCalls = tc.parallelToolCalls ?? "";
+          row.parallelToolCallsDetail = tc.parallelToolCallsDetail || "";
+          row.toolChoiceRequired = tc.toolChoiceRequired ?? "";
+          row.toolChoiceRequiredDetail = tc.toolChoiceRequiredDetail || "";
+          row.visionSupport = tc.visionSupport ?? "";
+          row.visionSupportDetail = tc.visionSupportDetail || "";
+          row.capsChecked = Boolean(tc.capsChecked);
           row.rateLimited = Boolean(tc.rateLimited);
           row.testedAt = tc.testedAt || "";
 
-          if (tc.rateLimited || tc.contextLength === "Rate Limited" || tc.maxOutputTokens === "Rate Limited") {
-            row.liveTest = tc.isAvailable && tc.latencyMs >= 0 ? `${tc.latencyMs}ms (OK)` : "Rate Limited";
-          } else if (tc.availabilityStatus === "timeout") {
-            row.liveTest = "Timeout";
-          } else if (tc.availabilityStatus === "unavailable") {
-            row.liveTest = "Inactive";
-          } else if (tc.availabilityStatus === "auth_error" || tc.availabilityStatus === "backend_error" || tc.availabilityStatus === "request_error") {
-            row.liveTest = "Error";
-          } else if (tc.isAvailable) {
-            row.liveTest = `${tc.latencyMs}ms (OK)`;
-          } else if (tc.contextLength === "Error") {
-            row.liveTest = "Error";
-          } else {
-            row.liveTest = "Inactive";
+          // Entries reduced to capability fields by a scope:"base" cache
+          // reset carry no availability data — leave the row in its untested
+          // "Test" state instead of mislabeling it.
+          if (typeof tc.isAvailable === "boolean" || tc.availabilityStatus) {
+            if (tc.rateLimited || tc.contextLength === "Rate Limited" || tc.maxOutputTokens === "Rate Limited") {
+              row.liveTest = tc.isAvailable && tc.latencyMs >= 0 ? `${tc.latencyMs}ms (OK)` : "Rate Limited";
+            } else if (tc.availabilityStatus === "timeout") {
+              row.liveTest = "Timeout";
+            } else if (tc.availabilityStatus === "unavailable") {
+              row.liveTest = "Inactive";
+            } else if (tc.availabilityStatus === "auth_error" || tc.availabilityStatus === "backend_error" || tc.availabilityStatus === "request_error") {
+              row.liveTest = "Error";
+            } else if (tc.isAvailable) {
+              row.liveTest = `${tc.latencyMs}ms (OK)`;
+            } else if (tc.contextLength === "Error") {
+              row.liveTest = "Error";
+            } else {
+              row.liveTest = "Inactive";
+            }
           }
         }
 
@@ -1231,14 +1211,70 @@ function persistTestResult(modelId, result) {
   }
 }
 
+// Current-schema cache entry for one model, or null.
+function readProbeCacheEntry(modelId) {
+  try {
+    const cacheFile = path.join(__dirname, "model_limits_cache.json");
+    if (!fs.existsSync(cacheFile)) {
+      return null;
+    }
+    const testCache = JSON.parse(fs.readFileSync(cacheFile, "utf8"));
+    const entry = testCache[modelId];
+    return isCurrentProbeCacheEntry(entry) ? entry : null;
+  } catch {
+    return null;
+  }
+}
+
+// Capability fields for a probe result: fresh caps when this run produced
+// them, otherwise carried over from the previous cache entry so a base-only
+// re-test does not wipe capability data.
+function buildCapsFields(caps, previousEntry) {
+  if (caps) {
+    return {
+      structuredOutput: caps.structuredOutput,
+      structuredOutputDetail: caps.structuredOutputDetail,
+      parallelToolCalls: caps.parallelToolCalls,
+      parallelToolCallsDetail: caps.parallelToolCallsDetail,
+      toolChoiceRequired: caps.toolChoiceRequired,
+      toolChoiceRequiredDetail: caps.toolChoiceRequiredDetail,
+      visionSupport: caps.visionSupport,
+      visionSupportDetail: caps.visionSupportDetail,
+      capsChecked: caps.capsChecked
+    };
+  }
+  if (previousEntry) {
+    return {
+      structuredOutput: previousEntry.structuredOutput ?? "",
+      structuredOutputDetail: previousEntry.structuredOutputDetail || "",
+      parallelToolCalls: previousEntry.parallelToolCalls ?? "",
+      parallelToolCallsDetail: previousEntry.parallelToolCallsDetail || "",
+      toolChoiceRequired: previousEntry.toolChoiceRequired ?? "",
+      toolChoiceRequiredDetail: previousEntry.toolChoiceRequiredDetail || "",
+      visionSupport: previousEntry.visionSupport ?? "",
+      visionSupportDetail: previousEntry.visionSupportDetail || "",
+      capsChecked: Boolean(previousEntry.capsChecked)
+    };
+  }
+  return {
+    structuredOutput: "",
+    structuredOutputDetail: "",
+    parallelToolCalls: "",
+    parallelToolCallsDetail: "",
+    toolChoiceRequired: "",
+    toolChoiceRequiredDetail: "",
+    visionSupport: "",
+    visionSupportDetail: "",
+    capsChecked: false
+  };
+}
+
 function getProbeConfigSnapshot() {
   return {
     fixedRateLimitRpm: PROBE_RATE_LIMIT_RPM,
     probeMinIntervalMs: PROBE_MIN_INTERVAL_MS,
-    availabilityMaxTokens: AVAILABILITY_PROBE_MAX_TOKENS,
-    availabilityTokenSteps: AVAILABILITY_TOKEN_STEPS,
+    availabilityFallbackMaxTokens: AVAILABILITY_FALLBACK_MAX_TOKENS,
     availabilityInitialTimeoutMs: AVAILABILITY_INITIAL_TIMEOUT_MS,
-    availabilityFallbackTimeoutMs: AVAILABILITY_FALLBACK_TIMEOUT_MS,
     outputLimitMaxTokens: OUTPUT_LIMIT_MAX_TOKENS,
     outputLimitInitialTimeoutMs: OUTPUT_LIMIT_INITIAL_TIMEOUT_MS,
     outputLimitFallbackTimeoutMs: OUTPUT_LIMIT_FALLBACK_TIMEOUT_MS,
@@ -1247,7 +1283,9 @@ function getProbeConfigSnapshot() {
     toolSupportLegacyTokenBudgets: TOOL_SUPPORT_LEGACY_TOKEN_BUDGETS,
     toolSupportMaxAttempts: TOOL_SUPPORT_MAX_ATTEMPTS,
     toolSupportInitialTimeoutMs: TOOL_SUPPORT_INITIAL_TIMEOUT_MS,
-    toolSupportFallbackTimeoutMs: TOOL_SUPPORT_FALLBACK_TIMEOUT_MS
+    toolSupportFallbackTimeoutMs: TOOL_SUPPORT_FALLBACK_TIMEOUT_MS,
+    capsProbeMaxTokens: CAPS_PROBE_MAX_TOKENS,
+    capsProbeTimeoutMs: CAPS_PROBE_TIMEOUT_MS
   };
 }
 
@@ -1278,6 +1316,24 @@ function hasToolCallInResponse(body) {
   const toolCalls = Array.isArray(message?.tool_calls) ? message.tool_calls : [];
 
   return toolCalls.length > 0 || Boolean(message?.function_call);
+}
+
+function countToolCallsInResponse(body) {
+  const message = getPrimaryMessage(body);
+  const toolCalls = Array.isArray(message?.tool_calls) ? message.tool_calls : [];
+  return toolCalls.length + (message?.function_call ? 1 : 0);
+}
+
+// NIM docs call this symptom out explicitly: when the backend's tool-call
+// parser fails, `tool_calls` comes back empty and the raw call text is left
+// inside `content`. Seeing the probe's function name in the text answer is a
+// strong hint the model tried to call the tool but the parse was lost.
+function looksLikeUnparsedToolCall(body) {
+  const message = getPrimaryMessage(body);
+  const text = [message?.content, message?.reasoning_content, message?.reasoning]
+    .filter((value) => typeof value === "string")
+    .join(" ");
+  return text.includes(TOOL_SUPPORT_FUNCTION_SCHEMA.name);
 }
 
 function shouldRetryAcceptedToolProbe(body) {
@@ -1345,7 +1401,9 @@ function buildRateLimitedResult(modelId, { latencyMs = -1, isAvailable = false }
     availabilityStatus: "rate_limited",
     availabilitySummary: "NVIDIA returned 429 Too Many Requests",
     contextLength: "Rate Limited",
+    deployedContextLength: "",
     maxOutputTokens: "Rate Limited",
+    maxOutputTokensStatus: "rate_limited",
     toolSupport: "",
     toolSupportChecked: false,
     toolSupportReason: "rate_limited",
@@ -1511,20 +1569,15 @@ function getToolSupportProbePayloads(modelId) {
     ]
   };
 
+  // Order matters: the forced (named) tool_choice variant is the most decisive
+  // probe, so it runs right after the plain `tools` attempt and can never be
+  // starved by the attempt cap.
   return [
     {
       name: "tools-only",
       payload: {
         ...basePayload,
         tools: [TOOL_SUPPORT_TOOL_SCHEMA]
-      }
-    },
-    {
-      name: "auto-tool-choice",
-      payload: {
-        ...basePayload,
-        tools: [TOOL_SUPPORT_TOOL_SCHEMA],
-        tool_choice: "auto"
       }
     },
     {
@@ -1538,6 +1591,14 @@ function getToolSupportProbePayloads(modelId) {
             name: TOOL_SUPPORT_FUNCTION_SCHEMA.name
           }
         }
+      }
+    },
+    {
+      name: "auto-tool-choice",
+      payload: {
+        ...basePayload,
+        tools: [TOOL_SUPPORT_TOOL_SCHEMA],
+        tool_choice: "auto"
       }
     },
     {
@@ -1563,15 +1624,32 @@ function clonePayloadWithOptionalMaxTokens(payload, maxTokens) {
   return nextPayload;
 }
 
-const MAX_OUTPUT_TOKEN_PATTERNS = [
-  /max_tokens must be at most (\d+(?:\.\d+)?[kmb]?)/i,
-  /max_tokens must be less than (?:or equal to )?(\d+(?:\.\d+)?[kmb]?)/i,
-  /max_tokens must be between \d+ and (\d+(?:\.\d+)?[kmb]?)/i,
-  /max(?:_| )output(?:_| )tokens (?:is|must be at most|cannot exceed) (\d+(?:\.\d+)?[kmb]?)/i,
-  /maximum (?:allowed )?output (?:length|tokens) (?:is|are|must be at most) (\d+(?:\.\d+)?[kmb]?)/i,
-  /supports at most (\d+(?:\.\d+)?[kmb]?) (?:completion|output) tokens/i,
-  /(?:completion|output) tokens .*?(?:must be|at most|less than(?: or equal to)?) (\d+(?:\.\d+)?[kmb]?)/i,
-  /generate up to (\d+(?:\.\d+)?[kmb]?) (?:completion|output) tokens/i
+// Every token-limit rejection observed from integrate.api.nvidia.com is a
+// vLLM validation error passed through NVIDIA's proxy as
+// {"error":{"message":"... (parameter=X, value=Y)","type":"BadRequestError","code":400}}.
+// All of these disclose the DEPLOYED context window (max_model_len), not a
+// separate completion cap — hosted models bound max_tokens by
+// (context length - input tokens).
+const DEPLOYED_CONTEXT_PATTERNS = [
+  // "max_tokens=99999999 cannot be greater than max_model_len=max_total_tokens=262144."
+  // One hosted variant omits the space after the requested value
+  // ("...99999999cannot be greater..."), which this pattern tolerates by
+  // anchoring on "max_model_len=".
+  /max_model_len\s*=\s*(?:max_total_tokens\s*=\s*)?(\d+)/i,
+  // "'max_tokens' or 'max_completion_tokens' is too large: 99999999. This
+  //  model's maximum context length is 262144 tokens and your request has 13
+  //  input tokens (99999999 > 262144 - 13)."
+  /maximum context length is\s+(\d+)\s+tokens/i,
+  // "You passed 170753 input tokens and requested 32000 output tokens.
+  //  However, the model's context length is only 202752 tokens, ..."
+  /context length is only\s+(\d+)\s+tokens/i,
+  // Embedding/retriever NIMs (Triton backend):
+  // "Input length 597 exceeds maximum allowed token size 512"
+  /exceeds maximum allowed token size\s+(\d+)/i
+];
+const PROBE_INPUT_TOKEN_PATTERNS = [
+  /has\s+(\d+)\s+input tokens/i,
+  /passed\s+(\d+)\s+input tokens/i
 ];
 
 
@@ -1597,12 +1675,9 @@ function formatMaxTokensForSummary(maxTokens) {
 }
 
 function getAvailabilityProbePlan() {
-  return [null, ...AVAILABILITY_TOKEN_STEPS].map((maxTokens) => ({
+  return [null, AVAILABILITY_FALLBACK_MAX_TOKENS].map((maxTokens) => ({
     maxTokens,
-    timeoutMs:
-      typeof maxTokens === "number" && maxTokens >= 65536
-        ? AVAILABILITY_FALLBACK_TIMEOUT_MS
-        : AVAILABILITY_INITIAL_TIMEOUT_MS
+    timeoutMs: AVAILABILITY_INITIAL_TIMEOUT_MS
   }));
 }
 
@@ -1617,7 +1692,7 @@ function buildAvailabilityPayload(modelId, maxTokens) {
   return payload;
 }
 
-function buildOutputLimitPayload(modelId) {
+function buildDeployedLimitsPayload(modelId) {
   return {
     model: modelId,
     messages: [{ role: "user", content: "Hi" }],
@@ -1625,12 +1700,12 @@ function buildOutputLimitPayload(modelId) {
   };
 }
 
-async function runOutputLimitAttempt(url, headers, modelId, timeoutMs, purpose) {
+async function runDeployedLimitsAttempt(url, headers, modelId, timeoutMs, purpose) {
   try {
     const probe = await postProbeRequest(
       url,
       headers,
-      buildOutputLimitPayload(modelId),
+      buildDeployedLimitsPayload(modelId),
       {
         modelId,
         purpose,
@@ -1643,14 +1718,18 @@ async function runOutputLimitAttempt(url, headers, modelId, timeoutMs, purpose) 
   }
 }
 
-function classifyOutputLimitAttempt(attempt) {
+// The oversized-max_tokens request is rejected by vLLM's request validation
+// BEFORE inference starts, so a 400 here is instant, generates no tokens, and
+// discloses the deployed context window in the error text.
+function classifyDeployedLimitsAttempt(attempt) {
   if (attempt.error) {
+    const isTimeout = /timed out/i.test(attempt.error.message);
     return {
-      status: /timed out/i.test(attempt.error.message) ? "timeout" : "request_error",
-      value: null,
-      source: "probe",
+      status: isTimeout ? "timeout" : "request_error",
+      deployedContextLength: null,
+      probeInputTokens: null,
       rateLimited: false,
-      shouldFallback: /timed out/i.test(attempt.error.message),
+      shouldFallback: isTimeout,
       summary: `${attempt.purpose}: ${summarizeErrorText(attempt.error.message)}`
     };
   }
@@ -1659,8 +1738,8 @@ function classifyOutputLimitAttempt(attempt) {
   if (probe.rateLimited) {
     return {
       status: "rate_limited",
-      value: "Rate Limited",
-      source: "probe",
+      deployedContextLength: null,
+      probeInputTokens: null,
       rateLimited: true,
       shouldFallback: false,
       summary: `${attempt.purpose}: HTTP 429 Too Many Requests`
@@ -1669,11 +1748,27 @@ function classifyOutputLimitAttempt(attempt) {
 
   if (!probe.response.ok) {
     const errorText = getErrorText(probe.body, probe.bodyText);
-    const parsed = extractFirstMatchingNumber(errorText, MAX_OUTPUT_TOKEN_PATTERNS);
+
+    // Transient capacity failures (e.g. 503 "All workers are busy") say
+    // nothing about limits — keep the row retryable instead of caching a
+    // dead end.
+    if (probe.response.status >= 500) {
+      return {
+        status: "backend_error",
+        deployedContextLength: null,
+        probeInputTokens: null,
+        rateLimited: false,
+        shouldFallback: false,
+        summary: `${attempt.purpose}: HTTP ${probe.response.status} ${summarizeErrorText(errorText)}`
+      };
+    }
+
+    const deployedContextLength = extractFirstMatchingNumber(errorText, DEPLOYED_CONTEXT_PATTERNS);
+    const probeInputTokens = extractFirstMatchingNumber(errorText, PROBE_INPUT_TOKEN_PATTERNS);
     return {
-      status: parsed ? "parsed_error" : "unknown_error",
-      value: parsed,
-      source: parsed ? "parsed_error" : "probe",
+      status: deployedContextLength ? "deployed_context" : "parse_failed",
+      deployedContextLength,
+      probeInputTokens,
       rateLimited: false,
       shouldFallback: false,
       summary: `${attempt.purpose}: HTTP ${probe.response.status} ${summarizeErrorText(errorText)}`
@@ -1682,41 +1777,41 @@ function classifyOutputLimitAttempt(attempt) {
 
   return {
     status: "no_limit_reported",
-    value: null,
-    source: "probe",
+    deployedContextLength: null,
+    probeInputTokens: null,
     rateLimited: false,
     shouldFallback: false,
-    summary: `${attempt.purpose}: HTTP ${probe.response.status}, oversized max_tokens accepted without an output cap error`
+    summary: `${attempt.purpose}: HTTP ${probe.response.status}, oversized max_tokens accepted (server clamps silently; output is context-bound)`
   };
 }
 
-async function probeOutputLimit(url, headers, modelId) {
+async function probeDeployedLimits(url, headers, modelId) {
   const attempts = [];
-  let attempt = await runOutputLimitAttempt(
+  let attempt = await runDeployedLimitsAttempt(
     url,
     headers,
     modelId,
     OUTPUT_LIMIT_INITIAL_TIMEOUT_MS,
-    `Output limit initial (${OUTPUT_LIMIT_MAX_TOKENS} max_tokens, ${OUTPUT_LIMIT_INITIAL_TIMEOUT_MS}ms timeout)`
+    `Deployed limits initial (${OUTPUT_LIMIT_MAX_TOKENS} max_tokens, ${OUTPUT_LIMIT_INITIAL_TIMEOUT_MS}ms timeout)`
   );
-  attempts.push(classifyOutputLimitAttempt(attempt));
+  attempts.push(classifyDeployedLimitsAttempt(attempt));
 
   if (attempts[attempts.length - 1].shouldFallback) {
-    attempt = await runOutputLimitAttempt(
+    attempt = await runDeployedLimitsAttempt(
       url,
       headers,
       modelId,
       OUTPUT_LIMIT_FALLBACK_TIMEOUT_MS,
-      `Output limit fallback (${OUTPUT_LIMIT_MAX_TOKENS} max_tokens, ${OUTPUT_LIMIT_FALLBACK_TIMEOUT_MS}ms timeout)`
+      `Deployed limits fallback (${OUTPUT_LIMIT_MAX_TOKENS} max_tokens, ${OUTPUT_LIMIT_FALLBACK_TIMEOUT_MS}ms timeout)`
     );
-    attempts.push(classifyOutputLimitAttempt(attempt));
+    attempts.push(classifyDeployedLimitsAttempt(attempt));
   }
 
   const finalAttempt = attempts[attempts.length - 1];
   return {
-    value: finalAttempt.value,
     status: finalAttempt.status,
-    source: finalAttempt.source,
+    deployedContextLength: finalAttempt.deployedContextLength,
+    probeInputTokens: finalAttempt.probeInputTokens,
     rateLimited: finalAttempt.rateLimited,
     summary: attempts.map((item) => item.summary).join(" | ")
   };
@@ -1740,6 +1835,20 @@ async function runAvailabilityAttempt(url, headers, modelId, maxTokens, timeoutM
   }
 }
 
+// How the model surfaced reasoning output in a successful chat completion:
+// a dedicated reasoning_content/reasoning field, <think> tags inside content,
+// or no visible reasoning at all.
+function getReasoningExposure(body) {
+  if (hasAssistantReasoningContent(body)) {
+    return "reasoning_content";
+  }
+  const message = getPrimaryMessage(body);
+  if (typeof message?.content === "string" && /<think(?:ing)?>/i.test(message.content)) {
+    return "think_tags";
+  }
+  return "none";
+}
+
 function classifyAvailabilityAttempt(attempt) {
   if (attempt.error) {
     const status = classifyAvailabilityError(0, attempt.error.message);
@@ -1747,7 +1856,8 @@ function classifyAvailabilityAttempt(attempt) {
       status,
       isAvailable: false,
       isHttpCallable: false,
-      tokenLimitHint: null,
+      reasoningExposure: "",
+      deployedContextHint: null,
       summary: `${attempt.purpose}: ${summarizeErrorText(attempt.error.message)}`
     };
   }
@@ -1758,8 +1868,22 @@ function classifyAvailabilityAttempt(attempt) {
       status: "rate_limited",
       isAvailable: false,
       isHttpCallable: false,
-      tokenLimitHint: null,
+      reasoningExposure: "",
+      deployedContextHint: null,
       summary: `${attempt.purpose}: HTTP 429 Too Many Requests`
+    };
+  }
+
+  // Some hosted catalog models (e.g. kimi-k2.5) answer long-running requests
+  // with HTTP 202 + a polling handle instead of an inline completion.
+  if (probe.response.status === 202) {
+    return {
+      status: "available_async",
+      isAvailable: true,
+      isHttpCallable: true,
+      reasoningExposure: "",
+      deployedContextHint: null,
+      summary: `${attempt.purpose}: HTTP 202 accepted (async endpoint, result delivered via status polling)`
     };
   }
 
@@ -1780,7 +1904,8 @@ function classifyAvailabilityAttempt(attempt) {
       status,
       isAvailable: true,
       isHttpCallable: true,
-      tokenLimitHint: null,
+      reasoningExposure: getReasoningExposure(probe.body),
+      deployedContextHint: null,
       summary: `${attempt.purpose}: HTTP ${probe.response.status}, finish_reason=${finishReason || "unknown"}, content=${hasContent ? "yes" : "no"}, reasoning=${hasReasoning ? "yes" : "no"}`
     };
   }
@@ -1791,7 +1916,8 @@ function classifyAvailabilityAttempt(attempt) {
     status,
     isAvailable: false,
     isHttpCallable: false,
-    tokenLimitHint: extractFirstMatchingNumber(errorText, MAX_OUTPUT_TOKEN_PATTERNS),
+    reasoningExposure: "",
+    deployedContextHint: extractFirstMatchingNumber(errorText, DEPLOYED_CONTEXT_PATTERNS),
     summary: `${attempt.purpose}: HTTP ${probe.response.status} ${summarizeErrorText(errorText)}`
   };
 }
@@ -1843,7 +1969,8 @@ async function probeAvailability(url, headers, modelId) {
   }
 
   const finalAttempt = attempts[attempts.length - 1];
-  const tokenLimitHint = attempts.map((item) => item.tokenLimitHint).find((value) => value && value > 0) || null;
+  const deployedContextHint =
+    attempts.map((item) => item.deployedContextHint).find((value) => value && value > 0) || null;
 
   return {
     latencyMs: Date.now() - startedAt,
@@ -1851,8 +1978,9 @@ async function probeAvailability(url, headers, modelId) {
     isHttpCallable: finalAttempt.isHttpCallable,
     rateLimited: finalAttempt.status === "rate_limited",
     status: finalAttempt.status,
+    reasoningExposure: finalAttempt.reasoningExposure || "",
     summary: attempts.map((item) => item.summary).join(" | "),
-    tokenLimitHint
+    deployedContextHint
   };
 }
 
@@ -1861,7 +1989,9 @@ function getToolSupportBudgetPlan(variantName) {
     return [...TOOL_SUPPORT_TOKEN_BUDGETS, null];
   }
   if (variantName === "legacy-function-call") {
-    return [...TOOL_SUPPORT_LEGACY_TOKEN_BUDGETS, null];
+    // Single attempt: the legacy functions API is a last-resort signal and
+    // must not consume budget the other variants need.
+    return [...TOOL_SUPPORT_LEGACY_TOKEN_BUDGETS];
   }
   return [...TOOL_SUPPORT_SECONDARY_TOKEN_BUDGETS, null];
 }
@@ -1900,6 +2030,7 @@ function summarizeToolAttempt(variant, attempt, classification, extra = "") {
 async function probeToolSupportVariant(url, headers, modelId, variant, counter) {
   const attempts = [];
   const budgetPlan = getToolSupportBudgetPlan(variant.name);
+  let parseFailureSuspected = false;
 
   for (let budgetIndex = 0; budgetIndex < budgetPlan.length; budgetIndex += 1) {
     const maxTokens = budgetPlan[budgetIndex];
@@ -1917,7 +2048,7 @@ async function probeToolSupportVariant(url, headers, modelId, variant, counter) 
 
     if (attempt.exhausted) {
       attempts.push(summarizeToolAttempt(variant, attempt, "max_attempts_exhausted"));
-      return { outcome: "inconclusive", summary: attempts.join(" | "), rateLimited: false };
+      return { outcome: "inconclusive", summary: attempts.join(" | "), rateLimited: false, parseFailureSuspected };
     }
 
     if (attempt.error && /timed out/i.test(attempt.error.message)) {
@@ -1937,31 +2068,48 @@ async function probeToolSupportVariant(url, headers, modelId, variant, counter) 
     if (attempt.error) {
       if (attempt.exhausted) {
         attempts.push(summarizeToolAttempt(variant, attempt, "max_attempts_exhausted"));
-        return { outcome: "inconclusive", summary: attempts.join(" | "), rateLimited: false };
+        return { outcome: "inconclusive", summary: attempts.join(" | "), rateLimited: false, parseFailureSuspected };
       }
 
       const classification = classifyToolSupportError(0, attempt.error.message);
       attempts.push(summarizeToolAttempt(variant, attempt, classification, summarizeErrorText(attempt.error.message, 120)));
-      return { outcome: classification, summary: attempts.join(" | "), rateLimited: false };
+      return { outcome: classification, summary: attempts.join(" | "), rateLimited: false, parseFailureSuspected };
     }
 
     const { probe } = attempt;
     if (probe.rateLimited) {
       attempts.push(summarizeToolAttempt(variant, attempt, "rate_limited"));
-      return { outcome: "rate_limited", summary: attempts.join(" | "), rateLimited: true };
+      return { outcome: "rate_limited", summary: attempts.join(" | "), rateLimited: true, parseFailureSuspected };
     }
 
     if (probe.response.ok) {
       if (hasToolCallInResponse(probe.body)) {
         attempts.push(summarizeToolAttempt(variant, attempt, "supported"));
-        return { outcome: "supported", summary: attempts.join(" | "), rateLimited: false };
+        return { outcome: "supported", summary: attempts.join(" | "), rateLimited: false, parseFailureSuspected };
       }
 
-      const outcome = shouldRetryAcceptedToolProbe(probe.body) ? "length_limited" : "accepted_no_tool_call";
+      // Only a truncated response (finish_reason="length") justifies a larger
+      // budget. A completed answer without a tool call will not change with
+      // more tokens — conclude this variant and let the next one try.
+      if (shouldRetryAcceptedToolProbe(probe.body)) {
+        attempts.push(
+          summarizeToolAttempt(variant, attempt, "length_limited", `at ${formatMaxTokensForSummary(maxTokens)}`)
+        );
+        continue;
+      }
+
+      if (looksLikeUnparsedToolCall(probe.body)) {
+        parseFailureSuspected = true;
+      }
       attempts.push(
-        summarizeToolAttempt(variant, attempt, outcome, `at ${formatMaxTokensForSummary(maxTokens)}`)
+        summarizeToolAttempt(
+          variant,
+          attempt,
+          "accepted_no_tool_call",
+          `at ${formatMaxTokensForSummary(maxTokens)}${parseFailureSuspected ? " (call text found in content: parser may have failed)" : ""}`
+        )
       );
-      continue;
+      return { outcome: "accepted_no_tool_call", summary: attempts.join(" | "), rateLimited: false, parseFailureSuspected };
     }
 
     const toolErrorText = getErrorText(probe.body, probe.bodyText);
@@ -1978,21 +2126,26 @@ async function probeToolSupportVariant(url, headers, modelId, variant, counter) 
       continue;
     }
 
-    return { outcome: classification, summary: attempts.join(" | "), rateLimited: false };
+    return { outcome: classification, summary: attempts.join(" | "), rateLimited: false, parseFailureSuspected };
   }
 
-  return { outcome: "accepted_no_tool_call", summary: attempts.join(" | "), rateLimited: false };
+  return { outcome: "accepted_no_tool_call", summary: attempts.join(" | "), rateLimited: false, parseFailureSuspected };
 }
 
 async function probeToolSupport(url, headers, modelId) {
   const summaries = [];
   let sawAcceptedNoToolCall = false;
   let sawUnsupported = false;
+  let sawForcedIgnored = false;
+  let sawParseFailure = false;
   const counter = { used: 0 };
 
   for (const variant of getToolSupportProbePayloads(modelId)) {
     const result = await probeToolSupportVariant(url, headers, modelId, variant, counter);
     summaries.push(result.summary);
+    if (result.parseFailureSuspected) {
+      sawParseFailure = true;
+    }
 
     if (result.outcome === "supported") {
       return buildToolSupportResult({
@@ -2040,6 +2193,13 @@ async function probeToolSupport(url, headers, modelId) {
 
     if (result.outcome === "accepted_no_tool_call") {
       sawAcceptedNoToolCall = true;
+      // A named tool_choice obliges the backend to return that tool call. A
+      // plain-text answer instead means the parameter was silently ignored —
+      // treat that as a completed, negative result rather than staying
+      // inconclusive (and re-probing) forever.
+      if (variant.name === "forced-tool-choice") {
+        sawForcedIgnored = true;
+      }
       continue;
     }
   }
@@ -2054,11 +2214,20 @@ async function probeToolSupport(url, headers, modelId) {
     });
   }
 
+  if (sawForcedIgnored) {
+    return buildToolSupportResult({
+      toolSupport: false,
+      toolSupportChecked: true,
+      toolSupportReason: sawParseFailure ? "forced_tool_choice_ignored_parse_failure_suspected" : "forced_tool_choice_ignored",
+      toolSupportSummary: summary
+    });
+  }
+
   if (sawAcceptedNoToolCall) {
     return buildToolSupportResult({
       toolSupport: "",
       toolSupportChecked: false,
-      toolSupportReason: "no_tool_call_observed",
+      toolSupportReason: sawParseFailure ? "no_tool_call_observed_parse_failure_suspected" : "no_tool_call_observed",
       toolSupportSummary: summary
     });
   }
@@ -2069,6 +2238,327 @@ async function probeToolSupport(url, headers, modelId) {
     toolSupportReason: "inconclusive",
     toolSupportSummary: summary
   });
+}
+
+// ---------- Capability probes ----------
+// One request per mechanism, gated on a confirmed-available model, all paced
+// by the same global probe rate limiter. NVIDIA publishes no per-model
+// capability matrix for the hosted endpoint, so probing is the only way to
+// know which OpenAI-compatible features each model actually accepts.
+
+function stripThinkTags(text) {
+  return String(text || "").replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, "").trim();
+}
+
+function extractJsonObject(text) {
+  const cleaned = stripThinkTags(text);
+  const candidates = [cleaned];
+  const fenced = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced) {
+    candidates.push(fenced[1].trim());
+  }
+  const braced = cleaned.match(/\{[\s\S]*\}/);
+  if (braced) {
+    candidates.push(braced[0]);
+  }
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate);
+      if (parsed && typeof parsed === "object") {
+        return parsed;
+      }
+    } catch {
+      // try the next candidate
+    }
+  }
+  return null;
+}
+
+// POST one capability payload; if the model rejects max_tokens as an unknown
+// parameter, retry once without it.
+async function runCapsRequest(url, headers, modelId, payload, purpose) {
+  let probe;
+  try {
+    probe = await postProbeRequest(url, headers, payload, {
+      modelId,
+      purpose,
+      timeoutMs: CAPS_PROBE_TIMEOUT_MS
+    });
+  } catch (error) {
+    return { probe: null, error };
+  }
+
+  if (!probe.response.ok && typeof payload.max_tokens === "number") {
+    const errorText = getErrorText(probe.body, probe.bodyText);
+    if (classifyToolSupportError(probe.response.status, errorText) === "max_tokens_unsupported") {
+      const retryPayload = { ...payload };
+      delete retryPayload.max_tokens;
+      try {
+        probe = await postProbeRequest(url, headers, retryPayload, {
+          modelId,
+          purpose: `${purpose} (no max_tokens)`,
+          timeoutMs: CAPS_PROBE_TIMEOUT_MS
+        });
+      } catch (error) {
+        return { probe: null, error };
+      }
+    }
+  }
+
+  return { probe, error: null };
+}
+
+// Generic verdicts: "works" / "rejected" (explicit validation error for the
+// probed field) / "not_honored" (accepted but the constraint was ignored) /
+// "rate_limited" / "inconclusive".
+function classifyStructuredAttempt(attempt, mechanismLabel, fieldPattern) {
+  if (attempt.error) {
+    return { verdict: "inconclusive", note: `${mechanismLabel}: ${summarizeErrorText(attempt.error.message, 120)}` };
+  }
+  const { probe } = attempt;
+  if (probe.rateLimited) {
+    return { verdict: "rate_limited", note: `${mechanismLabel}: HTTP 429` };
+  }
+  if (!probe.response.ok) {
+    const errorText = getErrorText(probe.body, probe.bodyText);
+    const verdict = fieldPattern.test(errorText) ? "rejected" : "inconclusive";
+    return {
+      verdict,
+      note: `${mechanismLabel}: HTTP ${probe.response.status} ${summarizeErrorText(errorText, 120)}`
+    };
+  }
+  const message = getPrimaryMessage(probe.body);
+  const parsed = extractJsonObject(message?.content);
+  if (parsed && typeof parsed.city === "string") {
+    return { verdict: "works", note: `${mechanismLabel}: schema-conforming JSON returned` };
+  }
+  return { verdict: "not_honored", note: `${mechanismLabel}: accepted but returned non-conforming output` };
+}
+
+async function probeStructuredOutput(url, headers, modelId) {
+  const basePayload = {
+    model: modelId,
+    messages: [{ role: "user", content: CAPS_STRUCTURED_PROMPT }],
+    max_tokens: CAPS_PROBE_MAX_TOKENS
+  };
+
+  const schemaAttempt = await runCapsRequest(
+    url,
+    headers,
+    modelId,
+    {
+      ...basePayload,
+      response_format: {
+        type: "json_schema",
+        json_schema: { name: "city_info", schema: CAPS_JSON_SCHEMA }
+      }
+    },
+    "Caps structured (response_format json_schema)"
+  );
+  const schemaResult = classifyStructuredAttempt(
+    schemaAttempt,
+    "response_format json_schema",
+    /response_format|json_schema/i
+  );
+
+  const nvextAttempt = await runCapsRequest(
+    url,
+    headers,
+    modelId,
+    {
+      ...basePayload,
+      nvext: { guided_json: CAPS_JSON_SCHEMA }
+    },
+    "Caps structured (nvext guided_json)"
+  );
+  const nvextResult = classifyStructuredAttempt(
+    nvextAttempt,
+    "nvext guided_json",
+    /nvext|guided_json|guided decoding/i
+  );
+
+  const detail = `${schemaResult.note} | ${nvextResult.note}`;
+  const rateLimited = schemaResult.verdict === "rate_limited" || nvextResult.verdict === "rate_limited";
+  const verdicts = [schemaResult.verdict, nvextResult.verdict];
+  let value = "";
+  if (verdicts.includes("works")) {
+    value = true;
+  } else if (verdicts.every((v) => v === "rejected" || v === "not_honored")) {
+    value = false;
+  }
+  return { value, detail, rateLimited };
+}
+
+async function probeToolChoiceRequired(url, headers, modelId) {
+  const attempt = await runCapsRequest(
+    url,
+    headers,
+    modelId,
+    {
+      model: modelId,
+      messages: [{ role: "user", content: TOOL_SUPPORT_PROMPT }],
+      tools: [TOOL_SUPPORT_TOOL_SCHEMA],
+      tool_choice: "required",
+      max_tokens: CAPS_PROBE_MAX_TOKENS
+    },
+    "Caps tool_choice required"
+  );
+
+  if (attempt.error) {
+    return { value: "", detail: summarizeErrorText(attempt.error.message, 160), rateLimited: false };
+  }
+  const { probe } = attempt;
+  if (probe.rateLimited) {
+    return { value: "", detail: "HTTP 429", rateLimited: true };
+  }
+  if (!probe.response.ok) {
+    const errorText = getErrorText(probe.body, probe.bodyText);
+    const rejected = /tool_choice|required/i.test(errorText);
+    return {
+      value: rejected ? false : "",
+      detail: `HTTP ${probe.response.status} ${summarizeErrorText(errorText, 160)}`,
+      rateLimited: false
+    };
+  }
+  if (hasToolCallInResponse(probe.body)) {
+    return { value: true, detail: "tool_choice:\"required\" returned a tool call", rateLimited: false };
+  }
+  return {
+    value: false,
+    detail: "accepted but returned no tool call (parameter ignored)",
+    rateLimited: false
+  };
+}
+
+async function probeParallelToolCalls(url, headers, modelId) {
+  const basePayload = {
+    model: modelId,
+    messages: [{ role: "user", content: CAPS_PARALLEL_PROMPT }],
+    tools: [TOOL_SUPPORT_TOOL_SCHEMA],
+    tool_choice: "auto",
+    max_tokens: CAPS_PROBE_MAX_TOKENS
+  };
+
+  let attempt = await runCapsRequest(
+    url,
+    headers,
+    modelId,
+    { ...basePayload, parallel_tool_calls: true },
+    "Caps parallel tool calls"
+  );
+  let paramNote = "";
+  if (
+    attempt.probe &&
+    !attempt.probe.response.ok &&
+    /parallel_tool_calls/i.test(getErrorText(attempt.probe.body, attempt.probe.bodyText))
+  ) {
+    paramNote = "parallel_tool_calls param rejected; retried without it. ";
+    attempt = await runCapsRequest(url, headers, modelId, basePayload, "Caps parallel tool calls (no param)");
+  }
+
+  if (attempt.error) {
+    return { value: "", detail: paramNote + summarizeErrorText(attempt.error.message, 160), rateLimited: false };
+  }
+  const { probe } = attempt;
+  if (probe.rateLimited) {
+    return { value: "", detail: paramNote + "HTTP 429", rateLimited: true };
+  }
+  if (!probe.response.ok) {
+    const errorText = getErrorText(probe.body, probe.bodyText);
+    return {
+      value: "",
+      detail: `${paramNote}HTTP ${probe.response.status} ${summarizeErrorText(errorText, 160)}`,
+      rateLimited: false
+    };
+  }
+  const callCount = countToolCallsInResponse(probe.body);
+  if (callCount >= 2) {
+    return { value: true, detail: `${paramNote}${callCount} tool calls in one response`, rateLimited: false };
+  }
+  if (callCount === 1) {
+    return { value: false, detail: `${paramNote}only one tool call returned for a two-call task`, rateLimited: false };
+  }
+  return { value: "", detail: `${paramNote}no tool calls returned (inconclusive)`, rateLimited: false };
+}
+
+async function probeVisionSupport(url, headers, modelId, spec) {
+  const modalities = Array.isArray(spec?.inputModalities) ? spec.inputModalities : [];
+  if (!modalities.includes("image")) {
+    return {
+      value: "",
+      detail: "not probed (model card lists no image input modality)",
+      rateLimited: false,
+      skipped: true
+    };
+  }
+
+  const attempt = await runCapsRequest(
+    url,
+    headers,
+    modelId,
+    {
+      model: modelId,
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: CAPS_VISION_PROMPT },
+            { type: "image_url", image_url: { url: CAPS_TINY_IMAGE_DATA_URI } }
+          ]
+        }
+      ],
+      max_tokens: Math.min(512, CAPS_PROBE_MAX_TOKENS)
+    },
+    "Caps vision (image_url data URI)"
+  );
+
+  if (attempt.error) {
+    return { value: "", detail: summarizeErrorText(attempt.error.message, 160), rateLimited: false, skipped: false };
+  }
+  const { probe } = attempt;
+  if (probe.rateLimited) {
+    return { value: "", detail: "HTTP 429", rateLimited: true, skipped: false };
+  }
+  if (!probe.response.ok) {
+    const errorText = getErrorText(probe.body, probe.bodyText);
+    const rejected = /image|vision|multimodal|content/i.test(errorText);
+    return {
+      value: rejected ? false : "",
+      detail: `HTTP ${probe.response.status} ${summarizeErrorText(errorText, 160)}`,
+      rateLimited: false,
+      skipped: false
+    };
+  }
+  if (hasAssistantContent(probe.body) || hasAssistantReasoningContent(probe.body)) {
+    return { value: true, detail: "image_url data URI accepted with a text answer", rateLimited: false, skipped: false };
+  }
+  return { value: "", detail: "accepted but returned no content (inconclusive)", rateLimited: false, skipped: false };
+}
+
+async function probeCapabilities(url, headers, modelId, spec) {
+  const structured = await probeStructuredOutput(url, headers, modelId);
+  const required = await probeToolChoiceRequired(url, headers, modelId);
+  const parallel = await probeParallelToolCalls(url, headers, modelId);
+  const vision = await probeVisionSupport(url, headers, modelId, spec);
+
+  const rateLimited = Boolean(
+    structured.rateLimited || required.rateLimited || parallel.rateLimited || vision.rateLimited
+  );
+
+  return {
+    structuredOutput: structured.value,
+    structuredOutputDetail: structured.detail,
+    toolChoiceRequired: required.value,
+    toolChoiceRequiredDetail: required.detail,
+    parallelToolCalls: parallel.value,
+    parallelToolCallsDetail: parallel.detail,
+    visionSupport: vision.value,
+    visionSupportDetail: vision.detail,
+    // Rate-limited capability runs stay retryable; anything else is a
+    // completed run even when individual probes were inconclusive.
+    capsChecked: !rateLimited,
+    rateLimited
+  };
 }
 
 app.use(express.static(path.join(__dirname, "public")));
@@ -2105,9 +2595,17 @@ app.post("/api/reset-all-cache", (_req, res) => {
   }
 });
 
+// scope semantics:
+//   "all"  (default) — drop the whole entry.
+//   "base" — drop base-probe fields but keep completed capability results, so
+//            a base re-test does not wipe expensive capability data.
+//   "caps" — drop capability fields only (used by forced capability re-runs).
 app.post("/api/reset-cache", express.json(), (req, res) => {
-  const { models } = req.body;
+  const { models, scope = "all" } = req.body;
   if (!Array.isArray(models)) return res.status(400).json({ error: "models array required" });
+  if (!["all", "base", "caps"].includes(scope)) {
+    return res.status(400).json({ error: "scope must be one of all|base|caps" });
+  }
 
   try {
     const cacheFile = path.join(__dirname, "model_limits_cache.json");
@@ -2118,10 +2616,27 @@ app.post("/api/reset-cache", express.json(), (req, res) => {
 
     let modified = false;
     for (const modelId of models) {
-      if (testCache[modelId]) {
-        delete testCache[modelId];
-        modified = true;
+      const entry = testCache[modelId];
+      if (!entry) {
+        continue;
       }
+
+      if (scope === "base" && isCurrentProbeCacheEntry(entry) && entry.capsChecked) {
+        testCache[modelId] = {
+          probeSchemaVersion: entry.probeSchemaVersion,
+          probeConfig: entry.probeConfig,
+          modelId,
+          ...buildCapsFields(null, entry)
+        };
+      } else if (scope === "caps" && isCurrentProbeCacheEntry(entry)) {
+        testCache[modelId] = {
+          ...entry,
+          ...buildCapsFields(null, null)
+        };
+      } else {
+        delete testCache[modelId];
+      }
+      modified = true;
     }
 
     if (modified) {
@@ -2138,20 +2653,38 @@ app.post("/api/reset-cache", express.json(), (req, res) => {
 app.get("/api/test-model", async (req, res) => {
   const modelId = req.query.model;
   if (!modelId) return res.status(400).json({ error: "Missing model parameter" });
+  const includeCaps = req.query.caps === "1";
 
   const url = `${API_BASE_URL}/chat/completions`;
   const headers = getRequestHeaders();
-  const metadataTokenHints = getCachedMetadataTokenHints(modelId);
   const spec = getModelSpec(modelId) || {};
+  const previousEntry = readProbeCacheEntry(modelId);
+
+  // Capability-only fast path: a current cache entry already proves the model
+  // accepts chat completions, so spend the request budget on the capability
+  // probes alone and merge the result into the existing entry.
+  if (includeCaps && previousEntry && previousEntry.isAvailable === true && !previousEntry.rateLimited) {
+    try {
+      const caps = await probeCapabilities(url, headers, modelId, spec);
+      const { probeSchemaVersion, probeConfig, ...baseFields } = previousEntry;
+      const merged = withProbeCacheMetadata({
+        ...baseFields,
+        ...buildCapsFields(caps, previousEntry),
+        rateLimited: caps.rateLimited,
+        testedAt: new Date().toLocaleString()
+      });
+      persistTestResult(modelId, merged);
+      return res.json(merged);
+    } catch (error) {
+      return res.status(500).json({ error: "Capability probe failed", message: error.message });
+    }
+  }
 
   let latencyMs = -1;
   let isAvailable = false;
-  let contextLength =
-    typeof spec.contextLength === "number" ? spec.contextLength : metadataTokenHints.contextLength;
-  let maxOutputTokens =
-    typeof spec.maxOutputTokens === "number"
-      ? spec.maxOutputTokens
-      : metadataTokenHints.maxOutputTokens;
+  let contextLength = typeof spec.contextLength === "number" ? spec.contextLength : null;
+  let deployedContextLength = null;
+  let maxOutputTokens = typeof spec.maxOutputTokens === "number" ? spec.maxOutputTokens : null;
   let toolSupport = "";
   let toolSupportChecked = false;
   let toolSupportReason = "";
@@ -2159,26 +2692,18 @@ app.get("/api/test-model", async (req, res) => {
   let rateLimited = false;
   let availabilityStatus = "";
   let availabilitySummary = "";
-  let maxOutputTokensSource =
-    typeof spec.maxOutputTokens === "number"
-      ? "model_card"
-      : metadataTokenHints.maxOutputTokens
-        ? "metadata"
-        : "unknown";
-  let maxOutputTokensStatus =
-    typeof spec.maxOutputTokens === "number"
-      ? "model_card"
-      : metadataTokenHints.maxOutputTokens
-        ? "metadata"
-        : "unknown";
+  let reasoningExposure = "";
+  let maxOutputTokensSource = typeof spec.maxOutputTokens === "number" ? "model_card" : "unknown";
+  let maxOutputTokensStatus = typeof spec.maxOutputTokens === "number" ? "model_card" : "unknown";
   let maxOutputTokensSummary = "";
+  let caps = null;
   let unavailableLabel = "Inactive";
 
   try {
     // 1. Test Latency & Availability
     const availabilityProbeResult = await probeAvailability(url, headers, modelId);
-    if (availabilityProbeResult.tokenLimitHint && typeof maxOutputTokens !== "number") {
-      maxOutputTokens = availabilityProbeResult.tokenLimitHint;
+    if (availabilityProbeResult.deployedContextHint) {
+      deployedContextLength = availabilityProbeResult.deployedContextHint;
     }
 
     isAvailable = availabilityProbeResult.isAvailable;
@@ -2186,12 +2711,13 @@ app.get("/api/test-model", async (req, res) => {
     rateLimited = availabilityProbeResult.rateLimited;
     availabilityStatus = availabilityProbeResult.status;
     availabilitySummary = availabilityProbeResult.summary;
+    reasoningExposure = availabilityProbeResult.reasoningExposure;
 
     if (rateLimited) {
-      const rateLimitedResult = buildRateLimitedResult(modelId, {
-        latencyMs,
-        isAvailable
-      });
+      const rateLimitedResult = {
+        ...buildRateLimitedResult(modelId, { latencyMs, isAvailable }),
+        ...buildCapsFields(null, previousEntry)
+      };
       persistTestResult(modelId, rateLimitedResult);
       return res.json(rateLimitedResult);
     }
@@ -2205,26 +2731,38 @@ app.get("/api/test-model", async (req, res) => {
       }
     }
 
-    // Output-limit probe runs independently from normal availability success
-    // unless the availability failure is clearly terminal for this credential/model.
+    // 2. Deployed-limits probe. Runs independently from normal availability
+    // success unless the failure is clearly terminal for this credential or
+    // model. It always runs when the deployed context is still unknown — the
+    // validation error it triggers is the only machine-readable source of the
+    // deployed context window on the hosted endpoint.
     const terminalAvailabilityFailure = availabilityStatus === "unavailable" || availabilityStatus === "auth_error";
-    if (!terminalAvailabilityFailure && typeof maxOutputTokens !== "number") {
-      const outputLimitResult = await probeOutputLimit(url, headers, modelId);
-      rateLimited = outputLimitResult.rateLimited;
-      maxOutputTokensStatus = outputLimitResult.status;
-      maxOutputTokensSource = outputLimitResult.source;
-      maxOutputTokensSummary = outputLimitResult.summary;
-      if (typeof outputLimitResult.value === "number") {
-        maxOutputTokens = outputLimitResult.value;
-      } else if (outputLimitResult.value === "Rate Limited") {
-        maxOutputTokens = "Rate Limited";
-      } else if (outputLimitResult.status === "no_limit_reported") {
-        maxOutputTokens = "Unknown";
+    if (!terminalAvailabilityFailure && (typeof maxOutputTokens !== "number" || !deployedContextLength)) {
+      const limitsResult = await probeDeployedLimits(url, headers, modelId);
+      rateLimited = limitsResult.rateLimited;
+      maxOutputTokensSummary = limitsResult.summary;
+      if (limitsResult.deployedContextLength) {
+        deployedContextLength = limitsResult.deployedContextLength;
+      }
+
+      // Card-stated max output keeps priority for the visible value; the
+      // probe classification only fills the gap when the card is silent.
+      if (typeof maxOutputTokens !== "number") {
+        maxOutputTokensStatus = limitsResult.status;
+        maxOutputTokensSource = "probe";
+        if (limitsResult.status === "deployed_context" || limitsResult.status === "no_limit_reported") {
+          // Hosted models bound completion length by (deployed context -
+          // input tokens); there is no separate completion cap to report.
+          maxOutputTokens = "Context-bound";
+        } else if (limitsResult.status === "rate_limited") {
+          maxOutputTokens = "Rate Limited";
+        }
       }
     }
 
-    // Tool/function-calling support is only meaningful after the model accepted
-    // a chat completion request. Timeout/inconclusive rows remain retryable.
+    // 3. Tool/function-calling support is only meaningful after the model
+    // accepted a chat completion request. Timeout/inconclusive rows remain
+    // retryable.
     if (isAvailable && !rateLimited) {
       const toolProbeResult = await probeToolSupport(url, headers, modelId);
       rateLimited = toolProbeResult.rateLimited;
@@ -2232,6 +2770,12 @@ app.get("/api/test-model", async (req, res) => {
       toolSupportChecked = toolProbeResult.toolSupportChecked;
       toolSupportReason = toolProbeResult.toolSupportReason;
       toolSupportSummary = toolProbeResult.toolSupportSummary;
+    }
+
+    // 4. Capability probes (opt-in via ?caps=1).
+    if (includeCaps && isAvailable && !rateLimited) {
+      caps = await probeCapabilities(url, headers, modelId, spec);
+      rateLimited = caps.rateLimited;
     }
 
   } catch (error) {
@@ -2244,14 +2788,17 @@ app.get("/api/test-model", async (req, res) => {
       availabilityStatus: "request_error",
       availabilitySummary: summarizeErrorText(error.message),
       contextLength: contextLength || "Unknown",
+      deployedContextLength: deployedContextLength || "",
       maxOutputTokens: maxOutputTokens || "Unknown",
       maxOutputTokensSource,
       maxOutputTokensStatus,
       maxOutputTokensSummary,
+      reasoningExposure,
       toolSupport: "",
       toolSupportChecked: false,
       toolSupportReason: "request_error",
       toolSupportSummary: summarizeErrorText(error.message),
+      ...buildCapsFields(caps, previousEntry),
       testedAt: new Date().toLocaleString()
     });
     persistTestResult(modelId, errResult);
@@ -2272,7 +2819,9 @@ app.get("/api/test-model", async (req, res) => {
     rateLimited,
     availabilityStatus,
     availabilitySummary,
+    reasoningExposure,
     contextLength: contextLength || fallbackLabel,
+    deployedContextLength: deployedContextLength || "",
     maxOutputTokens: maxOutputTokens || fallbackLabel,
     maxOutputTokensSource,
     maxOutputTokensStatus,
@@ -2281,6 +2830,7 @@ app.get("/api/test-model", async (req, res) => {
     toolSupportChecked,
     toolSupportReason,
     toolSupportSummary,
+    ...buildCapsFields(caps, previousEntry),
     testedAt: new Date().toLocaleString()
   });
 
@@ -2439,5 +2989,10 @@ module.exports = {
   postProbeRequest,
   consumeChatStream,
   applyStreamDelta,
-  buildAggregatedBody
+  buildAggregatedBody,
+  DEPLOYED_CONTEXT_PATTERNS,
+  PROBE_INPUT_TOKEN_PATTERNS,
+  extractFirstMatchingNumber,
+  getReasoningExposure,
+  extractJsonObject
 };

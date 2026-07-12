@@ -23,7 +23,8 @@ export NVIDIA_API_KEY="your_actual_key"
 - Verify only active and usable models are shown.
 - Verify repeated `Model ID` values are not rendered as duplicate rows.
 - Verify the table contains flattened metadata columns in addition to the pinned columns.
-- Verify the pinned columns include `Labels` between `Publisher` and `Context Limit`.
+- Verify the pinned columns include `Labels` between `Publisher` and `Context (Card)`, and that `Context (Deployed)` sits between `Context (Card)` and `Max Output`.
+- Verify the capability columns `Reasoning`, `Struct Output`, `Parallel Tools`, `Required TC`, and `Vision` appear between `Tool Support` and `Tested At`.
 
 ### First-Time Setup (Empty model_specs.json)
 
@@ -31,18 +32,18 @@ export NVIDIA_API_KEY="your_actual_key"
 - Start the server and open the dashboard.
 - Verify the status bar reads `First-time setup: loading model list and refreshing model cards from build.nvidia.com…`.
 - Verify the progress bar shows `Refreshing model cards: N/M (…%, context found: K) — <publisher>/<model>` and updates as work proceeds.
-- Verify rows have `Context Limit` and `Labels` populated where the publisher's card supplies them after populate finishes.
-- Verify the search box is populated with `agentic` only after the first-time refresh finishes.
+- Verify rows have `Context (Card)` and `Labels` populated where the publisher's card supplies them after populate finishes.
+- Verify the search box is populated with `agent` only after the first-time refresh finishes.
 
 ### Sorting And Filtering
 
-- Verify the search box defaults to `agentic`.
+- Verify the search box defaults to `agent`.
 - Type `llama` in the search box and verify the table filters immediately.
 - Type `MoE` or `coding` in the search box and verify only rows whose displayed cells contain that term remain.
 - Type `agentic moe coding` (space-separated). Verify the table now contains rows with any of those labels (OR semantics across terms), not the empty intersection.
 - Toggle `Exclude Inactive/Error` and verify rows with `Error` or `Inactive` live results disappear.
 - Toggle `Tool Support` and verify only rows with `Tool Support = true` remain visible.
-- Click `Model ID`, `Labels`, `Context Limit`, and `Tool Support` headers and verify sorting changes direction on repeated clicks.
+- Click `Model ID`, `Labels`, `Context (Card)`, and `Tool Support` headers and verify sorting changes direction on repeated clicks.
 
 ### Single-Row Testing
 
@@ -57,24 +58,32 @@ export NVIDIA_API_KEY="your_actual_key"
   `timed out` message. Confirm `PROBE_STREAM_HARD_TIMEOUT_MS` caps the total
   duration of a single attempt.
 - Run with `PROBE_TRACE=1` and verify the availability probe logs
-  `Availability initial (no max_tokens, 30000ms timeout)` first unless the
-  availability environment variables are overridden.
-- For a model that fails the no-`max_tokens` availability attempt, verify the
-  backend steps through `4096`, `16384`, `65536`, and `262144` as needed instead
-  of immediately marking the row inactive.
-- For a slow reasoning model, verify the availability probe uses
-  `AVAILABILITY_FALLBACK_TIMEOUT_MS` as the idle timeout for `65536` and
-  `262144` attempts.
+  `Availability initial (no max_tokens, 30000ms timeout)` first, followed by at
+  most one `Availability step 1 (4096 max_tokens, ...)` retry when the initial
+  attempt failed.
 - Verify live probe responses include hidden `availabilityStatus` and
   `availabilitySummary` fields, and that the live cell tooltip shows them.
-- Verify output-limit probes use `OUTPUT_LIMIT_INITIAL_TIMEOUT_MS=30000` and
+- Verify deployed-limits probes use `OUTPUT_LIMIT_INITIAL_TIMEOUT_MS=30000` and
   `OUTPUT_LIMIT_FALLBACK_TIMEOUT_MS=120000` on timeout, and that the `Max Output`
   cell tooltip shows source/status/summary details.
-- Verify `Context Limit` is unchanged by the ping — it comes from `model_specs.json` only and is never probed.
+- For a model whose backend rejects the oversized `max_tokens` (for example
+  `mistralai/mistral-medium-3.5-128b` or `stepfun-ai/step-3.5-flash`), verify
+  `Context (Deployed)` fills with the parsed `max_model_len` value and
+  `Max Output` shows `Context-bound`.
+- For a model whose backend silently clamps the oversized `max_tokens`
+  (HTTP 200, for example `deepseek-ai/deepseek-v4-pro`), verify
+  `Context (Deployed)` stays blank, `Max Output` shows `Context-bound`, and the
+  hidden status is `no_limit_reported`.
+- Verify a 503 "All workers are busy" response during the deployed-limits probe
+  leaves the row retryable (status `backend_error`) instead of caching `Unknown`.
+- Verify `Context (Card)` is unchanged by the ping — it comes from `model_specs.json` only.
+- Verify the `Reasoning` cell shows `reasoning_content`, `think_tags`, or `none`
+  after a successful availability probe.
 - Verify `Tool Support` is:
   - blank before test completion
   - `true` when tool calls are observed
   - `false` when all attempted request variants give explicit unsupported-tool evidence
+  - `false` with reason `forced_tool_choice_ignored` when the forced named `tool_choice` request is accepted but answered in plain text
   - still blank when the tool probe is inconclusive or rate-limited
 - Hover the `Tool Support` cell on a false or inconclusive row and verify the tooltip explains the stored reason and probe summary.
 
@@ -84,19 +93,44 @@ export NVIDIA_API_KEY="your_actual_key"
 - Verify rows that are missing a complete live result are tested sequentially.
 - Verify the progress area appears and the button changes to `Stop Testing`.
 - Run with `PROBE_TRACE=1` and verify every consecutive `[probe-trace ...]` model-probe log line is at least the configured fixed spacing apart. At defaults, that means at least 1550 ms between any two `/v1/chat/completions` probe calls, keeping model invocations strictly below 40 RPM. This is the only probe rate-limit mechanism — there is no per-model delay layered on top.
-- Verify a row with missing numeric token limits gets retried once back-to-back (no extra wait, the rate limiter handles spacing).
+- Verify a row whose limits probe ended in a retryable state (`timeout`,
+  `backend_error`, `rate_limited`) gets retried once back-to-back (no extra
+  wait, the rate limiter handles spacing), while terminal rows (`Context-bound`,
+  `parse_failed`, card-stated values) are skipped on the next batch run.
 - If NVIDIA returns `429`, verify the row shows `Rate Limited` and remains eligible for retry instead of being treated as a confirmed unsupported result.
-- Verify primary tool support probes use the default `128,512,2048,8192`
-  token ladder followed by no `max_tokens`.
-- Verify secondary tool support variants use their smaller configured ladders,
-  and verify the whole tool probe stops at `TOOL_SUPPORT_MAX_ATTEMPTS=8`.
+- Verify primary tool support probes use the default `128,2048` token ladder
+  followed by no `max_tokens`, in variant order tools-only → forced →
+  auto → legacy.
+- Verify the forced/auto variants use the `512` + no-`max_tokens` ladder,
+  legacy gets a single `512` attempt, and the whole tool probe stops at
+  `TOOL_SUPPORT_MAX_ATTEMPTS=8` with the forced variant always reached.
 - Verify each tool support attempt uses a 30-second initial idle timeout and one
   120-second fallback idle timeout only for the same timed-out budget.
 - Verify tool support testing stops early on confirmed support, rate limits,
   backend errors, fallback timeout, or the max-attempt cap, and that explicit
   unsupported-tool errors advance to the next request variant.
-- If a model accepts a tool request but stops with `finish_reason="length"` before returning a tool call, verify the backend advances to the next token budget before leaving the result inconclusive.
+- If a model accepts a tool request but stops with `finish_reason="length"` before returning a tool call, verify the backend advances to the next token budget; a completed text answer must advance to the next variant instead.
 - Click `Stop Testing` and verify the batch run stops.
+
+### Capability Testing
+
+- Click `Test Capabilities` and verify displayed rows with untested
+  capabilities are probed serially, updating `Struct Output`, `Parallel Tools`,
+  `Required TC`, and `Vision`.
+- Verify rows whose live state is `Inactive` or `Error` are skipped.
+- Verify a row with a current available cache entry does not re-run the base
+  probes (capability-only fast path): its latency and tool support values stay
+  unchanged.
+- Hover a capability cell and verify the tooltip shows the stored detail
+  (which mechanism worked or the rejection error).
+- Verify `Vision` is probed only for models whose card lists an image input
+  modality; other rows keep a blank cell with a "not probed" tooltip detail.
+- Hold `Shift` and click `Test Capabilities`; verify capability fields clear
+  and every displayed row is re-probed.
+- Verify a base re-test (Ping or `Test Displayed Models`) preserves existing
+  capability values.
+- Verify only one batch runs at a time: while a capability batch runs, `Test
+  Displayed Models` is disabled, and vice versa.
 
 ### Forced Batch Re-Test
 
@@ -110,7 +144,7 @@ export NVIDIA_API_KEY="your_actual_key"
 - Verify the table clears immediately.
 - Verify any running batch test is stopped.
 - Verify the populate progress bar appears and updates while model cards are being fetched.
-- After populate finishes, verify the next render returns fresh rows with no persisted live test values, and `Context Limit` / `Labels` reflect the latest publisher data.
+- After populate finishes, verify the next render returns fresh rows with no persisted live test values, and `Context (Card)` / `Labels` reflect the latest publisher data.
 
 ### CLI Populate
 

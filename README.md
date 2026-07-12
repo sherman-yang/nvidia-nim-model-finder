@@ -7,7 +7,7 @@ A local web dashboard for browsing the free NVIDIA models listed on
 specs, live API probes, tool-calling detection, and copyable cURL examples.
 
 The app is built for repeated model comparison work: dense table layout,
-default `agentic` filtering, pinned high-value columns, explicit rate limiting,
+default `agent` filtering, pinned high-value columns, explicit rate limiting,
 and refresh behavior that rebuilds local model-card data from NVIDIA sources.
 
 ## What It Shows
@@ -15,8 +15,15 @@ and refresh behavior that rebuilds local model-card data from NVIDIA sources.
 - Active and usable NVIDIA model IDs from `/v1/models`
 - Flattened model metadata as sortable and searchable table columns
 - Publisher labels from model cards, such as `agentic`, `coding`, `MoE`, and `Tool Use`
-- Publisher-stated `Context Limit` from `model_specs.json`
-- Live probe results for availability, latency, max output tokens, and tool support
+- Publisher-stated `Context (Card)` from `model_specs.json`
+- Live-probed `Context (Deployed)` — the context window the hosted endpoint
+  actually enforces, parsed from its own validation errors (it can be smaller
+  than the model card claims)
+- Live probe results for availability, latency, max output semantics, tool
+  support, and how reasoning output is exposed
+- Optional capability probes per model: structured output
+  (`response_format` json_schema and `nvext.guided_json`),
+  `tool_choice: "required"`, parallel tool calls, and vision input
 - Right-click cURL examples for the selected model
 - Duplicate model IDs removed before rendering
 
@@ -40,19 +47,21 @@ dashboard in your default browser.
 If `model_specs.json` is missing or empty on first launch, the dashboard
 automatically runs the same flow as `Force Refresh Data`: it clears local probe
 state, loads the model catalog, fetches model-card specs, rebuilds
-`model_specs.json`, reloads the table, and then applies the default `agentic`
+`model_specs.json`, reloads the table, and then applies the default `agent`
 search filter.
 
 ## Main Controls
 
 | Control | Behavior |
 | --- | --- |
-| Search | Defaults to `agentic` after startup data loading. Space-separated terms use OR matching across displayed cells. |
+| Search | Defaults to `agent` after startup data loading. Space-separated terms use OR matching across displayed cells. |
 | Exclude Inactive/Error | Hides rows whose live probe state is `Error` or `Inactive`. |
 | Tool Support | Shows only rows confirmed to return tool calls. |
 | Ping / Re-test | Runs a live probe for one row. Requires `NVIDIA_API_KEY`. |
 | Test Displayed Models | Batch-tests displayed rows that are missing complete live probe data. Requires `NVIDIA_API_KEY`. |
-| Shift + Click on Test Displayed Models | Forces a re-test of every displayed row. |
+| Shift + Click on Test Displayed Models | Forces a re-test of every displayed row (capability results are preserved). |
+| Test Capabilities | Batch-runs the capability probes (structured output, `tool_choice: "required"`, parallel tool calls, vision) for displayed rows whose capabilities are untested. Requires `NVIDIA_API_KEY`. |
+| Shift + Click on Test Capabilities | Forces capability re-probing of every displayed row. |
 | Force Refresh Data | Clears probe cache, reloads `/v1/models`, re-pulls model cards, rebuilds `model_specs.json`, and reloads table data. |
 
 ## Data Sources
@@ -71,43 +80,68 @@ NVIDIA model cards.
 
 ## Live Probe Behavior
 
-`GET /api/test-model?model=<id>` performs up to three sequential checks. Every
-probe request is streamed (`stream: true`): the response is consumed chunk by
-chunk and the deltas are reassembled into a normal completion before
-classification. As a result the per-attempt timeouts below are **idle
-timeouts** (time-to-first-byte and the gap between chunks), not total
-wall-clock budgets, so a slow-but-steadily-streaming reasoning model is not
-falsely timed out. `PROBE_STREAM_HARD_TIMEOUT_MS` (300s default) caps the total
-duration of any one streamed attempt.
+`GET /api/test-model?model=<id>` performs up to three sequential checks (four
+with `&caps=1`). Every probe request is streamed (`stream: true`): the response
+is consumed chunk by chunk and the deltas are reassembled into a normal
+completion before classification. As a result the per-attempt timeouts below
+are **idle timeouts** (time-to-first-byte and the gap between chunks), not
+total wall-clock budgets, so a slow-but-steadily-streaming reasoning model is
+not falsely timed out. `PROBE_STREAM_HARD_TIMEOUT_MS` (300s default) caps the
+total duration of any one streamed attempt.
 
 1. Availability and latency using `chat/completions`. The first attempt sends
-   no `max_tokens`, then the backend steps through `4096`, `16384`, `65536`,
-   and `262144` when needed. Attempts below `65536` use a 30-second idle timeout;
-   `65536` and `262144` use a 120-second idle timeout. Availability stores a hidden
-   status such as `available`,
-   `available_length_limited`, `timeout`, `unavailable`, or `backend_error`.
-2. Max output token detection using an oversized `max_tokens` request when
-   `model_specs.json` does not already provide the value. This can still run
-   after an availability timeout or inconclusive availability error, but not
-   after clear auth/model-unavailable failures.
-3. Tool-calling detection using several OpenAI-compatible request shapes:
-   `tools`, `tool_choice: "auto"`, forced `tool_choice`, and legacy
-   `functions` / `function_call`. The primary `tools` request steps through
-   `128`, `512`, `2048`, `8192`, and no `max_tokens`; secondary variants use
-   smaller fallback ladders and the whole tool probe stops after 8 requests.
+   no `max_tokens`; if that fails, one retry sends
+   `AVAILABILITY_FALLBACK_MAX_TOKENS` (`4096` by default) to clear
+   "max_tokens is required" rejections — the only failure a bigger budget can
+   fix. Availability stores a hidden status such as `available`,
+   `available_length_limited`, `available_async` (HTTP 202 async endpoints),
+   `timeout`, `unavailable`, or `backend_error`, plus how reasoning output was
+   exposed (`reasoning_content` field, `<think>` tags in content, or none).
+2. Deployed-limits detection using an oversized `max_tokens` request. vLLM
+   validates the request before inference, so the rejection is instant, costs
+   no tokens, and its error text discloses the **deployed context window**
+   (`max_model_len`) — the only machine-readable source of that value on the
+   hosted endpoint. All observed error shapes are parsed
+   (`max_model_len=max_total_tokens=N`, "maximum context length is N tokens",
+   "context length is only N tokens", "exceeds maximum allowed token size N").
+   Models that silently clamp the oversized value (HTTP 200) report
+   `Max Output = Context-bound` — hosted models bound completion length by
+   (deployed context − input tokens); there is no separate completion cap.
+   Transient 5xx capacity errors stay retryable instead of caching a dead end.
+   This probe can still run after an availability timeout or inconclusive
+   availability error, but not after clear auth/model-unavailable failures.
+3. Tool-calling detection using several OpenAI-compatible request shapes in
+   order: `tools`, forced (named) `tool_choice`, `tool_choice: "auto"`, and
+   legacy `functions` / `function_call`. The primary `tools` request steps
+   through `128`, `2048`, and no `max_tokens`; forced/auto use `512` then no
+   `max_tokens`; legacy gets one `512` attempt; the whole tool probe stops
+   after 8 requests, sized so the forced variant always gets a turn. Budgets
+   escalate only on `finish_reason="length"` — a completed text answer moves
+   to the next variant instead. A model that answers in plain text despite a
+   forced named `tool_choice` is recorded as `toolSupport=false`
+   (`forced_tool_choice_ignored`); call text found in `content` with empty
+   `tool_calls` is flagged as a suspected parser failure.
+4. Capability probes (only with `caps=1`, after the model proved available):
+   structured output via `response_format: {type:"json_schema"}` and via
+   `nvext: {guided_json}` (validated against the returned JSON, not just HTTP
+   acceptance), `tool_choice: "required"`, parallel tool calls (two-city
+   weather task expecting ≥2 `tool_calls`), and vision (`image_url` data URI,
+   probed only for models whose card lists an image input modality).
 
-`Context Limit` is not guessed from max output. It comes from model-card specs
-or remains unknown. This avoids showing a completion-token cap as if it were the
-model's full context window.
+`Context (Card)` comes from model-card specs. `Context (Deployed)` comes from
+the deployed-limits probe and is authoritative for what the endpoint actually
+accepts — hosted deployments are sometimes smaller than the card claims (e.g.
+cards stating 1M tokens while the deployment rejects above ~200K).
 
 ## Rate Limiting
 
 All outgoing NVIDIA model-invocation probe calls pass through one global pacing
 gate. This applies to `/v1/chat/completions` calls used for availability,
-output-limit, and tool-support probes. Model-list and model-metadata GET calls
-are not paced. The limiter intentionally uses fixed minimum spacing between
-every outgoing probe call. Do not replace it with token-bucket behavior; model
-probe calls must stay strictly below NVIDIA's 40 RPM free-tier cap.
+deployed-limits, tool-support, and capability probes. Model-list and
+model-metadata GET calls are not paced. The limiter intentionally uses fixed
+minimum spacing between every outgoing probe call. Do not replace it with
+token-bucket behavior; model probe calls must stay strictly below NVIDIA's
+40 RPM free-tier cap.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -116,12 +150,10 @@ probe calls must stay strictly below NVIDIA's 40 RPM free-tier cap.
 | `PROBE_MAX_429_RETRIES` | `2` | Retries after `429 Too Many Requests` |
 | `PROBE_429_BACKOFF_MS` | `10000` | Base exponential backoff when no `Retry-After` header exists |
 | `PROBE_STREAM_HARD_TIMEOUT_MS` | `300000` | Absolute cap on a single streamed probe attempt (per-attempt timeouts are idle/inter-chunk timeouts) |
-| `AVAILABILITY_PROBE_MAX_TOKENS` | `262144` | Highest `max_tokens` used by the availability ladder |
-| `AVAILABILITY_TOKEN_STEPS` | `4096,16384,65536,262144` | Comma-separated availability token ladder after the no-`max_tokens` attempt |
-| `AVAILABILITY_INITIAL_TIMEOUT_MS` | `30000` | First availability probe timeout |
-| `AVAILABILITY_FALLBACK_TIMEOUT_MS` | `120000` | Fallback availability probe timeout |
-| `OUTPUT_LIMIT_INITIAL_TIMEOUT_MS` | `30000` | First output-limit probe timeout |
-| `OUTPUT_LIMIT_FALLBACK_TIMEOUT_MS` | `120000` | Fallback output-limit probe timeout |
+| `AVAILABILITY_FALLBACK_MAX_TOKENS` | `4096` | `max_tokens` used by the single availability retry |
+| `AVAILABILITY_INITIAL_TIMEOUT_MS` | `30000` | Availability probe idle timeout |
+| `OUTPUT_LIMIT_INITIAL_TIMEOUT_MS` | `30000` | First deployed-limits probe timeout |
+| `OUTPUT_LIMIT_FALLBACK_TIMEOUT_MS` | `120000` | Fallback deployed-limits probe timeout |
 
 Rows that hit rate limits stay retryable instead of being cached as normal
 failures.
@@ -139,19 +171,19 @@ load `.env` files.
 | `REQUEST_TIMEOUT_MS` | `20000` | Generic HTTP timeout |
 | `CACHE_TTL_MS` | `300000` | In-memory table cache TTL |
 | `PROBE_STREAM_HARD_TIMEOUT_MS` | `300000` | Absolute cap per streamed probe attempt; per-attempt timeouts below are idle/inter-chunk timeouts |
-| `AVAILABILITY_PROBE_MAX_TOKENS` | `262144` | Highest availability probe token budget; default is 256K |
-| `AVAILABILITY_TOKEN_STEPS` | `4096,16384,65536,262144` | Comma-separated availability token ladder after no `max_tokens` |
-| `AVAILABILITY_INITIAL_TIMEOUT_MS` | `30000` | First availability probe timeout |
-| `AVAILABILITY_FALLBACK_TIMEOUT_MS` | `120000` | Fallback availability probe timeout |
-| `OUTPUT_LIMIT_MAX_TOKENS` | `99999999` | Oversized token budget used to discover output caps |
-| `OUTPUT_LIMIT_INITIAL_TIMEOUT_MS` | `30000` | First output-limit probe timeout |
-| `OUTPUT_LIMIT_FALLBACK_TIMEOUT_MS` | `120000` | Fallback output-limit probe timeout |
-| `TOOL_SUPPORT_TOKEN_BUDGETS` | `128,512,2048,8192` | Primary `tools` token ladder before no `max_tokens` |
-| `TOOL_SUPPORT_SECONDARY_TOKEN_BUDGETS` | `512,2048` | `tool_choice` token ladder before no `max_tokens` |
-| `TOOL_SUPPORT_LEGACY_TOKEN_BUDGETS` | `512` | Legacy `functions` token ladder before no `max_tokens` |
+| `AVAILABILITY_FALLBACK_MAX_TOKENS` | `4096` | `max_tokens` used by the single availability retry |
+| `AVAILABILITY_INITIAL_TIMEOUT_MS` | `30000` | Availability probe idle timeout |
+| `OUTPUT_LIMIT_MAX_TOKENS` | `99999999` | Oversized token budget used to trigger the deployed-limits validation error |
+| `OUTPUT_LIMIT_INITIAL_TIMEOUT_MS` | `30000` | First deployed-limits probe timeout |
+| `OUTPUT_LIMIT_FALLBACK_TIMEOUT_MS` | `120000` | Fallback deployed-limits probe timeout |
+| `TOOL_SUPPORT_TOKEN_BUDGETS` | `128,2048` | Primary `tools` token ladder before no `max_tokens` |
+| `TOOL_SUPPORT_SECONDARY_TOKEN_BUDGETS` | `512` | Forced/auto `tool_choice` token ladder before no `max_tokens` |
+| `TOOL_SUPPORT_LEGACY_TOKEN_BUDGETS` | `512` | Legacy `functions` single-attempt budget |
 | `TOOL_SUPPORT_MAX_ATTEMPTS` | `8` | Maximum tool-support probe requests per model |
 | `TOOL_SUPPORT_INITIAL_TIMEOUT_MS` | `30000` | First tool support probe timeout |
 | `TOOL_SUPPORT_FALLBACK_TIMEOUT_MS` | `120000` | Fallback tool support probe timeout |
+| `CAPS_PROBE_MAX_TOKENS` | `2048` | Token budget for capability probes |
+| `CAPS_PROBE_TIMEOUT_MS` | `60000` | Idle timeout for capability probes |
 | `POPULATE_CONCURRENCY` | `6` | Concurrent model-card fetches |
 | `POPULATE_TIMEOUT_MS` | `20000` | Per model-card request timeout |
 | `NGC_BASE` | `https://api.ngc.nvidia.com/v2` | NGC catalog API base |
@@ -179,8 +211,13 @@ npm run populate-specs  # rebuild model_specs.json from NVIDIA model cards
 - Claude Code commands are not shown because the hosted
   `integrate.api.nvidia.com` endpoint currently exposes `chat/completions`, not
   Anthropic-compatible `/v1/messages`.
-- Context length is shown only when model-card specs or explicit metadata
-  provide it. The app does not infer context length from output-token errors.
+- NVIDIA publishes no per-model limits or capability matrix for the hosted
+  endpoint, and its `/v1/models` metadata carries no token-limit fields —
+  the deployed context window is only discoverable by parsing the endpoint's
+  own validation errors, and capabilities only by probing.
+- Models that silently clamp an oversized `max_tokens` (HTTP 200 instead of a
+  validation error) expose no deployed context value; for those rows
+  `Context (Deployed)` stays blank and `Max Output` shows `Context-bound`.
 - Large batch tests can take time because model probe calls are paced to stay
   below NVIDIA's free-tier request limit.
 

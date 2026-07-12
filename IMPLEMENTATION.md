@@ -54,19 +54,31 @@ Each row begins with stable fields such as:
 - `modelId`
 - `publisher`
 - `labels`
-- `contextLength`
+- `contextLength` (publisher-stated, shown as `Context (Card)`)
+- `deployedContextLength` (probed, shown as `Context (Deployed)`)
 - `maxOutputTokens`
 - `latencyMs`
 - `toolSupport`
+- `reasoningExposure`
+- `structuredOutput`
+- `parallelToolCalls`
+- `toolChoiceRequired`
+- `visionSupport`
 - `testedAt`
 
 All remaining metadata keys are flattened and appended as sortable columns.
 
-`toolSupportChecked`, `toolSupportReason`, `toolSupportSummary`, and `rateLimited` are stored internally and persisted in cache, but hidden from the table.
+`toolSupportChecked`, `toolSupportReason`, `toolSupportSummary`, `rateLimited`,
+`capsChecked`, and the per-capability `*Detail` fields are stored internally
+and persisted in cache, but hidden from the table (details surface as cell
+tooltips).
 
 ## Live Test Flow
 
-`GET /api/test-model?model=...` performs up to three probes.
+`GET /api/test-model?model=...` performs up to three probes; adding `&caps=1`
+appends the capability probes. When `caps=1` arrives for a model whose current
+cache entry already proves availability, the base probes are skipped and only
+the capability probes run, merged into the existing entry.
 
 All probe requests are sent with `stream: true` and the Server-Sent-Events
 response is consumed incrementally, with the streamed deltas aggregated back
@@ -84,46 +96,56 @@ body, the consumer falls back to parsing it as a non-streaming completion.
 
 1. Availability and latency probe
    - first sends a chat completion request without `max_tokens`
-   - then steps through `AVAILABILITY_TOKEN_STEPS` (`4096,16384,65536,262144` by default) until the model is callable or a terminal failure is known
-   - the ladder escalates from the no-`max_tokens` attempt to the first numeric step only to clear a "max_tokens is required" rejection; once a numeric budget has been sent and the attempt still returns a timeout, backend error, or request error, the probe stops early rather than climbing the rest of the ladder (a larger budget cannot help those and only makes timeouts more likely)
-   - asks the model to reply with exactly `OK` so successful models should stop quickly even with the high token budget
-   - no-`max_tokens`, `4096`, and `16384` attempts use `AVAILABILITY_INITIAL_TIMEOUT_MS` (`30000` by default) as the idle timeout
-   - `65536` and `262144` attempts use `AVAILABILITY_FALLBACK_TIMEOUT_MS` (`120000` by default) as the idle timeout
+   - if that attempt fails, retries exactly once with `AVAILABILITY_FALLBACK_MAX_TOKENS` (`4096` by default) — a bigger budget can only fix a "max_tokens is required" rejection, so there is no larger ladder
+   - asks the model to reply with exactly `OK` so successful models stop quickly
+   - both attempts use `AVAILABILITY_INITIAL_TIMEOUT_MS` (`30000` by default) as the idle timeout
    - `200` means HTTP-callable, but the backend also records whether the response was a normal final answer, length-limited, reasoning-only, or missing final content
+   - HTTP `202` is classified `available_async` — some hosted catalog models answer long-running requests with a polling handle instead of an inline completion
+   - records `reasoningExposure`: `reasoning_content` (dedicated field), `think_tags` (`<think>` inside `content`), or `none`
    - latency is measured around all availability attempts for that model
    - all model-invocation probe requests pass through a shared rate limiter before the request is sent
 
-2. Output-token limit probe
-   - skipped entirely when `model_specs.json` already provides `maxOutputTokens` for this model
-   - can run after an availability timeout, backend error, or other inconclusive availability result
-   - skipped after terminal availability failures such as auth errors or explicit model-unavailable errors
-   - first uses `OUTPUT_LIMIT_INITIAL_TIMEOUT_MS` (`30000` by default) as the idle timeout
-   - retries once with `OUTPUT_LIMIT_FALLBACK_TIMEOUT_MS` (`120000` by default) as the idle timeout when the first output-limit attempt times out
-   - sends an oversized `max_tokens` request and parses the resulting NVIDIA error for the limit
-   - if the model accepts the oversized value, the visible value remains `Unknown` and the hidden status is `no_limit_reported`
-   - if NVIDIA returns `429`, falls back to `Rate Limited`
+2. Deployed-limits probe
+   - sends one oversized `max_tokens` request (`OUTPUT_LIMIT_MAX_TOKENS`, `99999999` by default). vLLM rejects it during request validation — before inference — so the error is instant, generates no tokens, and its text discloses the deployed context window (`max_model_len`)
+   - parses every observed hosted error shape: `max_model_len=max_total_tokens=N` (with and without the missing-space variant), `maximum context length is N tokens`, `context length is only N tokens`, and the embedding-NIM `exceeds maximum allowed token size N`
+   - the parsed value fills `deployedContextLength` (status `deployed_context`); the probe also captures the request's input-token count when the error reports it
+   - `maxOutputTokens` semantics: hosted models bound completion length by (deployed context − input tokens), so when the card provides no explicit value the column shows `Context-bound` for both parsed rejections and silent clamps (HTTP 200, status `no_limit_reported`); a 4xx error that matches no known shape is status `parse_failed` and shows `Unknown` with the raw error kept in the summary
+   - transient 5xx capacity errors (e.g. 503 "All workers are busy") classify as `backend_error` and stay retryable instead of being cached as a dead end; `429` stays `Rate Limited`
+   - card-stated `maxOutputTokens` from `model_specs.json` keeps display priority; the probe still runs to learn `deployedContextLength`
+   - runs after inconclusive availability results (timeout, backend error) but not after terminal ones (auth errors, explicit model-unavailable)
+   - first uses `OUTPUT_LIMIT_INITIAL_TIMEOUT_MS` (`30000` by default), retrying once with `OUTPUT_LIMIT_FALLBACK_TIMEOUT_MS` (`120000` by default) only on timeout
    - writes hidden `maxOutputTokensSource`, `maxOutputTokensStatus`, and `maxOutputTokensSummary` fields for tooltips and diagnostics
-   - `contextLength` is never probed live — it comes from `model_specs.json` only. If the spec is missing, the column shows `Not Tested`.
 
 3. Tool support probe
-   - tries several request variants in sequence:
+   - tries several request variants in sequence, ordered so the most decisive one can never be starved by the attempt cap:
      - `tools` without `tool_choice`
+     - forced (named) `tool_choice`
      - `tool_choice: "auto"`
-     - forced `tool_choice`
      - legacy `functions` plus `function_call`
-   - primary `tools` attempts use `TOOL_SUPPORT_TOKEN_BUDGETS` (`128,512,2048,8192` by default) followed by no `max_tokens`
-   - secondary `tool_choice` attempts use `TOOL_SUPPORT_SECONDARY_TOKEN_BUDGETS` (`512,2048` by default) followed by no `max_tokens`
-   - legacy `functions` attempts use `TOOL_SUPPORT_LEGACY_TOKEN_BUDGETS` (`512` by default) followed by no `max_tokens`
+   - primary `tools` attempts use `TOOL_SUPPORT_TOKEN_BUDGETS` (`128,2048` by default) followed by no `max_tokens`
+   - forced and auto attempts use `TOOL_SUPPORT_SECONDARY_TOKEN_BUDGETS` (`512` by default) followed by no `max_tokens`
+   - legacy `functions` gets a single `TOOL_SUPPORT_LEGACY_TOKEN_BUDGETS` (`512` by default) attempt
+   - worst case fits exactly in `TOOL_SUPPORT_MAX_ATTEMPTS` (`8` by default): 3 + 2 + 2 + 1
    - each attempt starts with `TOOL_SUPPORT_INITIAL_TIMEOUT_MS` (`30000` by default) as the idle timeout
    - the same budget is retried once with `TOOL_SUPPORT_FALLBACK_TIMEOUT_MS` (`120000` by default) as the idle timeout only when that attempt times out
-   - the entire tool probe is capped by `TOOL_SUPPORT_MAX_ATTEMPTS` (`8` by default)
    - only runs after the availability probe confirms the model accepts a chat completion request
    - early-stops on confirmed support, rate limits, backend errors, fallback timeout, or the max-attempt cap
    - continues to the next request variant after explicit unsupported-tool errors
-   - increases token budgets after accepted responses without tool calls, including `finish_reason="length"`
+   - increases the token budget only on `finish_reason="length"`; a completed text answer without a tool call concludes the variant and moves to the next one
    - marks `toolSupport=true` only when the response actually includes tool calls
-   - marks `toolSupport=false` only when all attempted variants provide explicit unsupported-tool evidence
+   - marks `toolSupport=false` when all attempted variants provide explicit unsupported-tool evidence, or when the forced named `tool_choice` was accepted but answered in plain text (`forced_tool_choice_ignored`) — a backend honoring that parameter must return the named call
+   - flags a suspected parser failure when `tool_calls` is empty but the probe's function name appears in the text answer (reason suffix `_parse_failure_suspected`)
    - leaves `toolSupportChecked=false` if the probe is rate-limited, times out, or returns any other inconclusive error
+
+4. Capability probes (`caps=1` only, after availability is confirmed)
+   - structured output: one request with `response_format: {type: "json_schema"}` and one with `nvext: {guided_json}`; each verdict is based on the returned content actually parsing into the requested schema, not just HTTP acceptance. `structuredOutput` is `true` when either mechanism works, `false` when both are rejected or ignored, blank otherwise
+   - `tool_choice: "required"`: `true` only when a tool call comes back; an accepted request without a call is `false` (parameter ignored)
+   - parallel tool calls: a two-city weather task with `parallel_tool_calls: true` (retried without the parameter if the backend rejects it); `true` needs ≥2 tool calls in one response, exactly 1 is `false`, none is inconclusive
+   - vision: an `image_url` data-URI request, probed only for models whose card lists an image input modality
+   - each probe retries once without `max_tokens` when the model rejects that parameter
+   - uses `CAPS_PROBE_MAX_TOKENS` (`2048`) and `CAPS_PROBE_TIMEOUT_MS` (`60000`) as budget/idle timeout
+   - `capsChecked` becomes `true` when the run finishes without rate limiting; rate-limited runs stay retryable
+   - a base-only re-test preserves previously stored capability fields
 
 The final result is written to `model_limits_cache.json` and the in-memory payload cache is invalidated.
 
@@ -141,6 +163,7 @@ There are three layers of persisted state:
   - stores per-model live probe results across page reloads and server restarts
   - each entry includes `probeSchemaVersion` and a probe configuration snapshot
   - stale entries from older schema/config combinations are ignored instead of merged into current rows
+  - `POST /api/reset-cache` accepts `scope`: `"all"` drops the entry, `"base"` drops base-probe fields while keeping completed capability results, `"caps"` drops capability fields only. Entries reduced to capability fields carry no availability data, so the merged row stays in its untested `Test` state
 
 - Persistent spec data
   - file: `model_specs.json` (committed to the repo)
@@ -173,7 +196,7 @@ See [docs/MODEL_CARD_FETCH.md](docs/MODEL_CARD_FETCH.md) for the full design, sl
 
 The frontend:
 
-- on first load, calls `/api/specs-meta`. If `entries === 0`, fires the same handler as `Force Refresh Data` instead of loading half a table, then applies the default `agentic` search filter.
+- on first load, calls `/api/specs-meta`. If `entries === 0`, fires the same handler as `Force Refresh Data` instead of loading half a table, then applies the default `agent` search filter.
 - loads `/api/models-with-metadata`
 - renders a wide sortable table
 - applies search and checkbox filters
@@ -186,7 +209,7 @@ The frontend:
 
 ### Filtering
 
-- Search defaults to `agentic` after startup data loading. It splits the input on whitespace and applies OR semantics: a row matches when any term appears as a substring in any displayed cell. Empty input keeps every row.
+- Search defaults to `agent` after startup data loading. It splits the input on whitespace and applies OR semantics: a row matches when any term appears as a substring in any displayed cell. Empty input keeps every row.
 - `Exclude Inactive/Error` hides rows whose live result is `Error` or `Inactive`.
 - `Tool Support` hides every row except those with `toolSupport === true`.
 
@@ -195,13 +218,19 @@ The frontend:
 - Default batch mode tests displayed rows that are still missing a complete live result.
 - A row is considered complete only when it has:
   - a measured latency string
-  - numeric `contextLength`
-  - numeric `maxOutputTokens`
+  - a limits probe in a terminal state: numeric `maxOutputTokens`, or `maxOutputTokensStatus` in `model_card` / `deployed_context` / `no_limit_reported` / `parse_failed` (retryable states — `timeout`, `backend_error`, `rate_limited` — keep the row eligible)
   - `toolSupportChecked === true`
-- `Shift + Click` forces re-testing of every displayed row.
+- `Shift + Click` forces re-testing of every displayed row. Base re-tests clear the cache with `scope: "base"`, which preserves stored capability results.
 - The batch runner does not insert any artificial delay between models — pacing is handled by the backend's global model-probe rate limiter (`PROBE_RATE_LIMIT_RPM`, default 39 RPM, with at least a 1550 ms minimum gap between any two outgoing `/v1/chat/completions` probe requests).
 - The limiter is intentionally fixed-spacing. Do not replace it with token-bucket behavior; staying strictly below 40 RPM is required.
-- If a row still lacks numeric token limits after a run, or the row is marked `Rate Limited`, it is retried once back-to-back. The rate limiter ensures the retry's first probe also waits its turn.
+- If a row's limits probe ends in a retryable state after a run, or the row is marked `Rate Limited`, it is retried once back-to-back. The rate limiter ensures the retry's first probe also waits its turn.
+
+### Capability Batch Testing
+
+- `Test Capabilities` runs `/api/test-model?model=...&caps=1` serially for displayed rows with `capsChecked !== true`, skipping rows whose live state is `Inactive` or `Error`.
+- Rows with a current, available cache entry take the capability-only fast path on the backend; other rows run the full base flow plus capabilities.
+- `Shift + Click` clears capability fields (`scope: "caps"`) and re-probes every displayed row.
+- Only one batch (base or capability) runs at a time; both share the progress bar and the same backend rate limiter.
 
 ### Tool Support Display
 
@@ -248,12 +277,9 @@ Supported environment variables:
 - `CACHE_TTL_MS`
 - `PROBE_RATE_LIMIT_RPM`
 - `PROBE_MIN_INTERVAL_MS`
-- `PROBE_TIMEOUT_MS`
 - `PROBE_STREAM_HARD_TIMEOUT_MS`
-- `AVAILABILITY_PROBE_MAX_TOKENS`
-- `AVAILABILITY_TOKEN_STEPS`
+- `AVAILABILITY_FALLBACK_MAX_TOKENS`
 - `AVAILABILITY_INITIAL_TIMEOUT_MS`
-- `AVAILABILITY_FALLBACK_TIMEOUT_MS`
 - `OUTPUT_LIMIT_MAX_TOKENS`
 - `OUTPUT_LIMIT_INITIAL_TIMEOUT_MS`
 - `OUTPUT_LIMIT_FALLBACK_TIMEOUT_MS`
@@ -263,6 +289,8 @@ Supported environment variables:
 - `TOOL_SUPPORT_MAX_ATTEMPTS`
 - `TOOL_SUPPORT_INITIAL_TIMEOUT_MS`
 - `TOOL_SUPPORT_FALLBACK_TIMEOUT_MS`
+- `CAPS_PROBE_MAX_TOKENS`
+- `CAPS_PROBE_TIMEOUT_MS`
 - `PROBE_MAX_429_RETRIES`
 - `PROBE_429_BACKOFF_MS`
 - `POPULATE_CONCURRENCY`

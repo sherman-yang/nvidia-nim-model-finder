@@ -45,8 +45,11 @@
         title="Reload the model list from /v1/models, reset probe cache, and refresh every model card from the build.nvidia.com catalog API. Takes ~30 seconds.">Force
         Refresh Data</button>
       <button id="test-displayed-btn" type="button" class="test-btn"
-        title="Click to test unknown models with 8s pacing. Hold Shift + Click to force re-test ALL models.">Test Displayed
+        title="Click to test unknown models. Hold Shift + Click to force re-test ALL models.">Test Displayed
         Models</button>
+      <button id="test-caps-btn" type="button" class="test-btn"
+        title="Probe structured output, tool_choice required, parallel tool calls, and vision for displayed available models. Hold Shift + Click to force re-probing.">Test
+        Capabilities</button>
       <div id="batch-progress-container" class="batch-progress-container" hidden>
         <progress id="batch-progress" value="0" max="100"></progress>
         <span id="batch-status" class="batch-status"></span>

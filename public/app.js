@@ -4,6 +4,7 @@ const filterInactiveChk = document.getElementById("filter-inactive-chk");
 const filterToolSupportChk = document.getElementById("filter-tool-support-chk");
 const refreshBtn = document.getElementById("refresh-btn");
 const testDisplayedBtn = document.getElementById("test-displayed-btn");
+const testCapsBtn = document.getElementById("test-caps-btn");
 const batchProgressContainer = document.getElementById("batch-progress-container");
 const batchProgress = document.getElementById("batch-progress");
 const batchStatus = document.getElementById("batch-status");
@@ -19,7 +20,7 @@ const usageCloseBtn = document.getElementById("usage-close-btn");
 const usageCopyButtons = document.querySelectorAll("[data-copy-target]");
 
 const CHAT_COMPLETIONS_URL = "https://integrate.api.nvidia.com/v1/chat/completions";
-const DEFAULT_SEARCH_TEXT = "agentic";
+const DEFAULT_SEARCH_TEXT = "agent";
 const DEFAULT_COLUMN_WIDTH = 240;
 const PINNED_COLUMN_COUNT = 4;
 const COLUMN_WIDTHS = {
@@ -28,9 +29,15 @@ const COLUMN_WIDTHS = {
   publisher: 140,
   labels: 320,
   contextLength: 120,
-  maxOutputTokens: 120,
+  deployedContextLength: 120,
+  maxOutputTokens: 130,
   latencyMs: 110,
   toolSupport: 110,
+  reasoningExposure: 140,
+  structuredOutput: 120,
+  parallelToolCalls: 110,
+  toolChoiceRequired: 120,
+  visionSupport: 100,
   testedAt: 170
 };
 
@@ -55,10 +62,24 @@ const state = {
 
 let activeUsageSnippets = null;
 let isBatchTesting = false;
+let isCapsBatchTesting = false;
 let batchTestAbortController = null;
 
-function hasNumericProbeLimits(row) {
-  return typeof row.contextLength === "number" && typeof row.maxOutputTokens === "number";
+// Limits-probe statuses that mean "nothing more to learn from re-testing".
+// Retryable states (timeout, backend_error, rate_limited, unknown) are
+// deliberately absent so those rows stay eligible for the next batch run.
+const TERMINAL_MAX_OUTPUT_STATUSES = new Set([
+  "model_card",
+  "deployed_context",
+  "no_limit_reported",
+  "parse_failed"
+]);
+
+function hasCompleteProbeLimits(row) {
+  if (typeof row.maxOutputTokens === "number") {
+    return true;
+  }
+  return TERMINAL_MAX_OUTPUT_STATUSES.has(row.maxOutputTokensStatus);
 }
 
 function isRateLimitedRow(row) {
@@ -94,6 +115,10 @@ function applyApiKeyGating() {
   const why = "Set NVIDIA_API_KEY to enable live probing";
   testDisplayedBtn.disabled = disabled;
   testDisplayedBtn.title = disabled ? why : "Click to test unknown models. Hold Shift + Click to force re-test ALL models.";
+  testCapsBtn.disabled = disabled;
+  testCapsBtn.title = disabled
+    ? why
+    : "Probe structured output, tool_choice:\"required\", parallel tool calls, and vision for displayed available models. Hold Shift + Click to force re-probing.";
 }
 
 function setStatus(text) {
@@ -372,10 +397,16 @@ function makeHeaderLabel(columnKey) {
   if (columnKey === "publisher") return "Publisher";
   if (columnKey === "modelName") return "Model Name";
   if (columnKey === "labels") return "Labels";
-  if (columnKey === "contextLength") return "Context Limit";
+  if (columnKey === "contextLength") return "Context (Card)";
+  if (columnKey === "deployedContextLength") return "Context (Deployed)";
   if (columnKey === "maxOutputTokens") return "Max Output";
   if (columnKey === "latencyMs") return "Latency (ms)";
   if (columnKey === "toolSupport") return "Tool Support";
+  if (columnKey === "reasoningExposure") return "Reasoning";
+  if (columnKey === "structuredOutput") return "Struct Output";
+  if (columnKey === "parallelToolCalls") return "Parallel Tools";
+  if (columnKey === "toolChoiceRequired") return "Required TC";
+  if (columnKey === "visionSupport") return "Vision";
   if (columnKey === "testedAt") return "Tested At";
   return columnKey;
 }
@@ -404,6 +435,9 @@ function humanizeToolSupportReason(reason) {
     supported: "Supported",
     unsupported: "Unsupported",
     no_tool_call_observed: "No Tool Call Observed",
+    no_tool_call_observed_parse_failure_suspected: "No Tool Call Observed (parser may have dropped the call)",
+    forced_tool_choice_ignored: "Forced Tool Choice Ignored",
+    forced_tool_choice_ignored_parse_failure_suspected: "Forced Tool Choice Ignored (parser may have dropped the call)",
     rate_limited: "Rate Limited",
     timeout: "Timeout",
     backend_error: "Backend Error",
@@ -456,6 +490,18 @@ function buildMaxOutputTitle(row) {
   return parts.join("\n");
 }
 
+const CAPS_COLUMN_DETAIL_KEYS = {
+  structuredOutput: "structuredOutputDetail",
+  parallelToolCalls: "parallelToolCallsDetail",
+  toolChoiceRequired: "toolChoiceRequiredDetail",
+  visionSupport: "visionSupportDetail"
+};
+
+function buildCapsTitle(row, columnKey) {
+  const detail = row[CAPS_COLUMN_DETAIL_KEYS[columnKey]];
+  return detail ? `Detail: ${detail}` : "";
+}
+
 function formatTokensToK(val) {
   if (typeof val === "number") {
     return Math.round(val / 1024) + "K";
@@ -478,6 +524,7 @@ async function runLiveTest(row, btn, isRetry = false) {
     row.liveTest = "Test";
     row.latencyMs = "";
     row.contextLength = "Not Tested";
+    row.deployedContextLength = "";
     row.maxOutputTokens = "Not Tested";
     row.toolSupport = "";
     row.toolSupportChecked = false;
@@ -485,20 +532,22 @@ async function runLiveTest(row, btn, isRetry = false) {
     row.toolSupportSummary = "";
     row.availabilityStatus = "";
     row.availabilitySummary = "";
+    row.reasoningExposure = "";
     row.maxOutputTokensSource = "";
     row.maxOutputTokensStatus = "";
     row.maxOutputTokensSummary = "";
     row.rateLimited = false;
     row.testedAt = "";
     row.testState = isRetry ? "retrying" : "testing";
-    
+
     if (!isRetry && !isBatchTesting) {
-      // Clear cache on backend immediately if this is a standalone manual click
+      // Clear the base-probe cache on backend immediately if this is a
+      // standalone manual click. scope:"base" keeps capability-probe results.
       try {
         await fetch("/api/reset-cache", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ models: [row.modelId] })
+          body: JSON.stringify({ models: [row.modelId], scope: "base" })
         });
       } catch (e) {}
     }
@@ -515,6 +564,7 @@ async function runLiveTest(row, btn, isRetry = false) {
     row.liveTest = getLiveTestLabel(data);
     row.latencyMs = data.latencyMs;
     row.contextLength = data.contextLength;
+    row.deployedContextLength = data.deployedContextLength ?? "";
     row.maxOutputTokens = data.maxOutputTokens;
     row.toolSupport = data.toolSupportChecked ? Boolean(data.toolSupport) : "";
     row.toolSupportChecked = Boolean(data.toolSupportChecked);
@@ -522,9 +572,19 @@ async function runLiveTest(row, btn, isRetry = false) {
     row.toolSupportSummary = data.toolSupportSummary || "";
     row.availabilityStatus = data.availabilityStatus || "";
     row.availabilitySummary = data.availabilitySummary || "";
+    row.reasoningExposure = data.reasoningExposure || "";
     row.maxOutputTokensSource = data.maxOutputTokensSource || "";
     row.maxOutputTokensStatus = data.maxOutputTokensStatus || "";
     row.maxOutputTokensSummary = data.maxOutputTokensSummary || "";
+    row.structuredOutput = data.structuredOutput ?? "";
+    row.structuredOutputDetail = data.structuredOutputDetail || "";
+    row.parallelToolCalls = data.parallelToolCalls ?? "";
+    row.parallelToolCallsDetail = data.parallelToolCallsDetail || "";
+    row.toolChoiceRequired = data.toolChoiceRequired ?? "";
+    row.toolChoiceRequiredDetail = data.toolChoiceRequiredDetail || "";
+    row.visionSupport = data.visionSupport ?? "";
+    row.visionSupportDetail = data.visionSupportDetail || "";
+    row.capsChecked = Boolean(data.capsChecked);
     row.rateLimited = Boolean(data.rateLimited);
     row.testedAt = data.testedAt || "";
 
@@ -534,8 +594,11 @@ async function runLiveTest(row, btn, isRetry = false) {
     } else if (!data.isAvailable && data.availabilityStatus !== "timeout") {
       row.testState = "error";
     } else {
-      const hasNumbers = typeof data.contextLength === 'number' || typeof data.maxOutputTokens === 'number';
-      row.testState = data.availabilityStatus === "available" && hasNumbers ? "success" : "warning";
+      const limitsResolved =
+        typeof data.contextLength === "number" ||
+        typeof data.deployedContextLength === "number" ||
+        hasCompleteProbeLimits(row);
+      row.testState = data.availabilityStatus === "available" && limitsResolved ? "success" : "warning";
     }
 
     // Force a re-render
@@ -544,6 +607,7 @@ async function runLiveTest(row, btn, isRetry = false) {
     // True network failure - update row to show error state
     row.liveTest = "Error";
     row.contextLength = "Error";
+    row.deployedContextLength = "";
     row.maxOutputTokens = "Error";
     row.toolSupport = "";
     row.toolSupportChecked = false;
@@ -551,6 +615,7 @@ async function runLiveTest(row, btn, isRetry = false) {
     row.toolSupportSummary = e.message || "";
     row.availabilityStatus = "request_error";
     row.availabilitySummary = e.message || "";
+    row.reasoningExposure = "";
     row.maxOutputTokensSource = "";
     row.maxOutputTokensStatus = "";
     row.maxOutputTokensSummary = "";
@@ -569,8 +634,12 @@ async function runBatchTest(force = false) {
     isBatchTesting = false;
     testDisplayedBtn.textContent = "Test Displayed Models";
     testDisplayedBtn.style.backgroundColor = "";
+    testCapsBtn.disabled = !state.apiKeyConfigured;
     batchProgressContainer.hidden = true;
     return;
+  }
+  if (isCapsBatchTesting) {
+    return; // one batch at a time; the caps batch owns the progress bar
   }
 
   const visibleRows = getFilteredAndSortedRows();
@@ -579,27 +648,31 @@ async function runBatchTest(force = false) {
   isBatchTesting = true;
   testDisplayedBtn.textContent = "Stop Testing";
   testDisplayedBtn.style.backgroundColor = "#d32f2f";
+  testCapsBtn.disabled = true;
   batchProgress.max = visibleRows.length;
   batchProgress.value = 0;
   batchProgressContainer.hidden = false;
   batchTestAbortController = new AbortController();
   const signal = batchTestAbortController.signal;
 
+  // A row is complete when latency was measured, the limits probe reached a
+  // terminal state, and the tool probe finished. Retryable limit states
+  // (timeout, backend error, rate limited) keep the row eligible.
+  const isRowComplete = (row) =>
+    row.liveTest &&
+    typeof row.liveTest === "string" &&
+    row.liveTest.includes("ms") &&
+    hasCompleteProbeLimits(row) &&
+    row.toolSupportChecked === true;
+
   // Pre-clear all target rows so the user instantly sees the entire queue mapped out
   const rowsToClear = [];
   for (const row of visibleRows) {
-    const hasNumericLimits = hasNumericProbeLimits(row);
-    const isAlreadyTestedOk =
-      row.liveTest &&
-      typeof row.liveTest === 'string' &&
-      row.liveTest.includes("ms") &&
-      hasNumericLimits &&
-      row.toolSupportChecked === true;
-    
-    if (force || !isAlreadyTestedOk) {
+    if (force || !isRowComplete(row)) {
       row.liveTest = "Test";
       row.latencyMs = "";
       row.contextLength = "Not Tested";
+      row.deployedContextLength = "";
       row.maxOutputTokens = "Not Tested";
       row.toolSupport = "";
       row.toolSupportChecked = false;
@@ -607,6 +680,7 @@ async function runBatchTest(force = false) {
       row.toolSupportSummary = "";
       row.availabilityStatus = "";
       row.availabilitySummary = "";
+      row.reasoningExposure = "";
       row.maxOutputTokensSource = "";
       row.maxOutputTokensStatus = "";
       row.maxOutputTokensSummary = "";
@@ -617,13 +691,15 @@ async function runBatchTest(force = false) {
     }
   }
 
-  // Tell backend to clear cache for these models before starting so it survives a refresh
+  // Tell backend to clear the base-probe cache for these models before
+  // starting so the cleared state survives a refresh. scope:"base" preserves
+  // capability-probe results.
   if (rowsToClear.length > 0) {
     try {
       await fetch("/api/reset-cache", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ models: rowsToClear })
+        body: JSON.stringify({ models: rowsToClear, scope: "base" })
       });
     } catch (e) {
       console.error("Failed to reset cache on backend", e);
@@ -636,17 +712,8 @@ async function runBatchTest(force = false) {
   for (const row of visibleRows) {
     if (signal.aborted) break;
 
-    // Skip if already tested with numeric limits, unless forcing
-    // Models that were tested but got non-numeric results (Error, Unknown, etc.) are retested
-    const hasNumericLimits = hasNumericProbeLimits(row);
-    if (
-      !force &&
-      row.liveTest &&
-      typeof row.liveTest === 'string' &&
-      row.liveTest.includes("ms") &&
-      hasNumericLimits &&
-      row.toolSupportChecked === true
-    ) {
+    // Skip rows that already reached a complete result, unless forcing.
+    if (!force && isRowComplete(row)) {
       count++;
       batchProgress.value = count;
       continue;
@@ -661,13 +728,11 @@ async function runBatchTest(force = false) {
 
     await runLiveTest(row, btn);
 
-    // Retry once if we hit the rate-limited path or if no numeric limits came
-    // back. No artificial wait — the backend's global probe rate limiter
-    // (PROBE_RATE_LIMIT_RPM, defaults to NVIDIA's 40 RPM cap) automatically
-    // paces every outgoing request.
-    const gotNumericCtx = typeof row.contextLength === "number";
-    const gotNumericOut = typeof row.maxOutputTokens === "number";
-    const needsRetry = (!gotNumericCtx && !gotNumericOut) || isRateLimitedRow(row);
+    // Retry once if we hit the rate-limited path or if the limits probe ended
+    // in a retryable state. No artificial wait — the backend's global probe
+    // rate limiter (PROBE_RATE_LIMIT_RPM, defaults below NVIDIA's 40 RPM cap)
+    // automatically paces every outgoing request.
+    const needsRetry = !hasCompleteProbeLimits(row) || isRateLimitedRow(row);
 
     if (needsRetry && !signal.aborted) {
       batchStatus.textContent = `⟳ Retrying ${count}/${visibleRows.length}: ${row.modelId}...`;
@@ -684,8 +749,126 @@ async function runBatchTest(force = false) {
   isBatchTesting = false;
   testDisplayedBtn.textContent = "Test Displayed Models";
   testDisplayedBtn.style.backgroundColor = "";
+  testCapsBtn.disabled = !state.apiKeyConfigured;
   batchProgressContainer.hidden = true;
   render(); // restore normal status text
+}
+
+// Batch capability probing for the displayed rows. Serial like the base
+// batch — pacing comes from the backend's global probe rate limiter.
+async function runCapsBatchTest(force = false) {
+  if (isCapsBatchTesting) {
+    if (batchTestAbortController) batchTestAbortController.abort();
+    isCapsBatchTesting = false;
+    testCapsBtn.textContent = "Test Capabilities";
+    testCapsBtn.style.backgroundColor = "";
+    testDisplayedBtn.disabled = !state.apiKeyConfigured;
+    batchProgressContainer.hidden = true;
+    return;
+  }
+  if (isBatchTesting) {
+    return; // one batch at a time; the base batch owns the progress bar
+  }
+
+  const visibleRows = getFilteredAndSortedRows();
+  if (visibleRows.length === 0) return;
+
+  isCapsBatchTesting = true;
+  testCapsBtn.textContent = "Stop Capability Testing";
+  testCapsBtn.style.backgroundColor = "#d32f2f";
+  testDisplayedBtn.disabled = true;
+  batchProgress.max = visibleRows.length;
+  batchProgress.value = 0;
+  batchProgressContainer.hidden = false;
+  batchTestAbortController = new AbortController();
+  const signal = batchTestAbortController.signal;
+
+  if (force) {
+    const modelIds = visibleRows.map((row) => row.modelId);
+    try {
+      await fetch("/api/reset-cache", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ models: modelIds, scope: "caps" })
+      });
+    } catch (e) {
+      console.error("Failed to reset caps cache on backend", e);
+    }
+    for (const row of visibleRows) {
+      row.structuredOutput = "";
+      row.structuredOutputDetail = "";
+      row.parallelToolCalls = "";
+      row.parallelToolCallsDetail = "";
+      row.toolChoiceRequired = "";
+      row.toolChoiceRequiredDetail = "";
+      row.visionSupport = "";
+      row.visionSupportDetail = "";
+      row.capsChecked = false;
+    }
+    render();
+  }
+
+  let count = 0;
+  for (const row of visibleRows) {
+    if (signal.aborted) break;
+
+    count++;
+    batchProgress.value = count;
+
+    // Skip rows whose capability probes already completed, and rows that are
+    // known-unavailable (capability probes need a callable model).
+    if (!force && row.capsChecked === true) {
+      continue;
+    }
+    if (row.liveTest === "Inactive" || row.liveTest === "Error") {
+      continue;
+    }
+
+    batchStatus.textContent = `Capability testing ${force ? "(Forced) " : ""}${count}/${visibleRows.length}: ${row.modelId}...`;
+
+    try {
+      const r = await fetch(`/api/test-model?model=${encodeURIComponent(row.modelId)}&caps=1`);
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error || "Bad status");
+
+      row.liveTest = getLiveTestLabel(data);
+      row.latencyMs = data.latencyMs;
+      row.contextLength = data.contextLength;
+      row.deployedContextLength = data.deployedContextLength ?? "";
+      row.maxOutputTokens = data.maxOutputTokens;
+      row.toolSupport = data.toolSupportChecked ? Boolean(data.toolSupport) : "";
+      row.toolSupportChecked = Boolean(data.toolSupportChecked);
+      row.toolSupportReason = data.toolSupportReason || "";
+      row.toolSupportSummary = data.toolSupportSummary || "";
+      row.availabilityStatus = data.availabilityStatus || "";
+      row.availabilitySummary = data.availabilitySummary || "";
+      row.reasoningExposure = data.reasoningExposure || "";
+      row.maxOutputTokensSource = data.maxOutputTokensSource || "";
+      row.maxOutputTokensStatus = data.maxOutputTokensStatus || "";
+      row.maxOutputTokensSummary = data.maxOutputTokensSummary || "";
+      row.structuredOutput = data.structuredOutput ?? "";
+      row.structuredOutputDetail = data.structuredOutputDetail || "";
+      row.parallelToolCalls = data.parallelToolCalls ?? "";
+      row.parallelToolCallsDetail = data.parallelToolCallsDetail || "";
+      row.toolChoiceRequired = data.toolChoiceRequired ?? "";
+      row.toolChoiceRequiredDetail = data.toolChoiceRequiredDetail || "";
+      row.visionSupport = data.visionSupport ?? "";
+      row.visionSupportDetail = data.visionSupportDetail || "";
+      row.capsChecked = Boolean(data.capsChecked);
+      row.rateLimited = Boolean(data.rateLimited);
+      row.testedAt = data.testedAt || "";
+      render();
+    } catch (e) {
+      console.error(`Capability test failed for ${row.modelId}:`, e);
+    }
+  }
+
+  isCapsBatchTesting = false;
+  testCapsBtn.textContent = "Test Capabilities";
+  testCapsBtn.style.backgroundColor = "";
+  testDisplayedBtn.disabled = !state.apiKeyConfigured;
+  batchProgressContainer.hidden = true;
+  render();
 }
 
 function renderTableHeader() {
@@ -766,14 +949,21 @@ function renderTableBody(rows) {
           runLiveTest(row, btn);
         };
         td.appendChild(btn);
-      } else if (columnKey === "contextLength" || columnKey === "maxOutputTokens") {
+      } else if (
+        columnKey === "contextLength" ||
+        columnKey === "deployedContextLength" ||
+        columnKey === "maxOutputTokens"
+      ) {
         td.textContent = value === null || value === undefined ? "" : formatTokensToK(value);
-        if (columnKey === "maxOutputTokens") {
+        if (columnKey === "maxOutputTokens" || columnKey === "deployedContextLength") {
           td.title = buildMaxOutputTitle(row);
         }
       } else if (columnKey === "toolSupport") {
         td.textContent = row.toolSupportChecked === true ? (value === true ? "true" : "false") : "";
         td.title = buildToolSupportTitle(row);
+      } else if (Object.prototype.hasOwnProperty.call(CAPS_COLUMN_DETAIL_KEYS, columnKey)) {
+        td.textContent = value === true ? "true" : value === false ? "false" : "";
+        td.title = buildCapsTitle(row, columnKey);
       } else {
         td.textContent = value === null || value === undefined ? "" : String(value);
       }
@@ -831,8 +1021,11 @@ function stopBatchTestingUi() {
   }
 
   isBatchTesting = false;
+  isCapsBatchTesting = false;
   testDisplayedBtn.textContent = "Test Displayed Models";
   testDisplayedBtn.style.backgroundColor = "";
+  testCapsBtn.textContent = "Test Capabilities";
+  testCapsBtn.style.backgroundColor = "";
   batchProgressContainer.hidden = true;
 }
 
@@ -904,9 +1097,20 @@ async function loadData(forceRefresh = false) {
       row.toolSupportSummary = row.toolSupportSummary || "";
       row.availabilityStatus = row.availabilityStatus || "";
       row.availabilitySummary = row.availabilitySummary || "";
+      row.reasoningExposure = row.reasoningExposure || "";
+      row.deployedContextLength = row.deployedContextLength ?? "";
       row.maxOutputTokensSource = row.maxOutputTokensSource || "";
       row.maxOutputTokensStatus = row.maxOutputTokensStatus || "";
       row.maxOutputTokensSummary = row.maxOutputTokensSummary || "";
+      row.structuredOutput = row.structuredOutput ?? "";
+      row.structuredOutputDetail = row.structuredOutputDetail || "";
+      row.parallelToolCalls = row.parallelToolCalls ?? "";
+      row.parallelToolCallsDetail = row.parallelToolCallsDetail || "";
+      row.toolChoiceRequired = row.toolChoiceRequired ?? "";
+      row.toolChoiceRequiredDetail = row.toolChoiceRequiredDetail || "";
+      row.visionSupport = row.visionSupport ?? "";
+      row.visionSupportDetail = row.visionSupportDetail || "";
+      row.capsChecked = row.capsChecked === true;
       row.rateLimited = Boolean(row.rateLimited) || isRateLimitedRow(row);
       const live = String(row.liveTest || "");
       if (live === "Test") {
@@ -916,13 +1120,7 @@ async function loadData(forceRefresh = false) {
       } else if (live.includes("Error") || live.includes("Inactive")) {
         row.testState = "error";
       } else {
-        const cl = String(row.contextLength || "");
-        const mo = String(row.maxOutputTokens || "");
-        if (cl.includes("No Limit") || mo.includes("No Limit")) {
-          row.testState = "warning";
-        } else {
-          row.testState = "success";
-        }
+        row.testState = "success";
       }
     });
 
@@ -1050,6 +1248,11 @@ async function isFirstLoad() {
 testDisplayedBtn.addEventListener("click", (e) => {
   // If user holds Shift while clicking, force test all elements
   runBatchTest(e.shiftKey);
+});
+
+testCapsBtn.addEventListener("click", (e) => {
+  // If user holds Shift while clicking, force re-probe capabilities
+  runCapsBatchTest(e.shiftKey);
 });
 
 usageCloseBtn.addEventListener("click", () => {
