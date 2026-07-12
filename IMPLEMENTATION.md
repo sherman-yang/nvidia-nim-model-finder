@@ -199,7 +199,9 @@ Every request goes through `postProbeRequest` (global rate limiter). The whole
 run is capped by `DEEP_CONTEXT_PROBE_MAX_ATTEMPTS` (`36` by default; full
 convergence needs ~29). Conclusive outcomes merge into the existing cache
 entry (base and capability fields preserved) and set the hidden
-`deployedContextDetail` shown as the cell tooltip; inconclusive outcomes
+`deployedContextDetail` shown as the cell tooltip — for every
+error-disclosed value the detail includes a raw snippet of the server's own
+rejection sentence, so each number carries its provenance; inconclusive outcomes
 (timeout, backend error, rate limit, unavailable, attempt cap) leave the entry
 untouched so the row stays retryable. The response is the cache entry plus
 non-persisted `deepProbeOutcome` / `deepProbeDetail` fields.

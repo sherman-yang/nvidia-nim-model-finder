@@ -1135,10 +1135,19 @@ function renderTableBody(rows) {
         columnKey === "maxOutputTokens"
       ) {
         td.textContent = value === null || value === undefined ? "" : formatTokensToK(value);
-        if (columnKey === "deployedContextLength") {
-          td.title = row.deployedContextDetail
-            ? `Detail: ${row.deployedContextDetail}`
-            : buildMaxOutputTitle(row);
+        if (columnKey === "contextLength") {
+          // The cell rounds to binary K (e.g. 202752 → 198K); the tooltip
+          // keeps the exact number so rounded values can always be checked.
+          td.title = typeof value === "number" ? `Exact: ${value} tokens (publisher model card)` : "";
+        } else if (columnKey === "deployedContextLength") {
+          const parts = [];
+          if (typeof value === "number") {
+            parts.push(`Exact: ${value} tokens`);
+          }
+          if (row.deployedContextDetail) {
+            parts.push(`Detail: ${row.deployedContextDetail}`);
+          }
+          td.title = parts.length > 0 ? parts.join("\n") : buildMaxOutputTitle(row);
         } else if (columnKey === "maxOutputTokens") {
           td.title = buildMaxOutputTitle(row);
         }

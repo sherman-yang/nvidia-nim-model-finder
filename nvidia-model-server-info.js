@@ -2035,7 +2035,7 @@ async function probeDeployedContextBinary(url, headers, modelId, cardContextLeng
         return {
           outcome: "deployed_context_input",
           deployedContextLength: parsed,
-          detail: `${clampNote} an over-length input (~${targetTokens} tokens) was rejected at validation and the error disclosed the deployed limit`,
+          detail: `${clampNote} an over-length input (~${targetTokens} tokens) was rejected at validation and the error disclosed the deployed limit — raw: ${summarizeErrorText(errorText, 180)}`,
           attemptsUsed
         };
       }
@@ -2068,7 +2068,7 @@ async function probeDeployedContextBinary(url, headers, modelId, cardContextLeng
     return {
       outcome: "deployed_context",
       deployedContextLength: first.parsedContext,
-      detail: "rejection error disclosed the limit directly (no bisection needed)",
+      detail: `rejection error disclosed the limit directly (no bisection needed) — raw: ${summarizeErrorText(first.errorText, 180)}`,
       attemptsUsed
     };
   }
@@ -2101,7 +2101,7 @@ async function probeDeployedContextBinary(url, headers, modelId, cardContextLeng
         return {
           outcome: "deployed_context",
           deployedContextLength: r.parsedContext,
-          detail: "a bisection rejection error disclosed the limit directly",
+          detail: `a bisection rejection error disclosed the limit directly — raw: ${summarizeErrorText(r.errorText, 180)}`,
           attemptsUsed
         };
       }

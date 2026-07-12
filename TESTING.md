@@ -141,6 +141,12 @@ export NVIDIA_API_KEY="your_actual_key"
 - Hover `Context (Deployed)` after a bisection and verify the tooltip states
   the boundary, the usage-reported prompt tokens, and whether the boundary
   shifted with prompt size.
+- Hover a numeric `Context (Card)` or `Context (Deployed)` cell and verify the
+  tooltip's first line shows the exact token count (the cell itself rounds to
+  binary K, e.g. `202752` → `198K`).
+- For a deep-probed value, verify the tooltip's detail includes a raw snippet
+  of the server's own rejection sentence (e.g. "maximum context length is
+  … tokens"), so the number's provenance is visible.
 - Hold `Shift` and click `Probe Deployed Ctx`; verify `Untestable` and `≥N`
   rows are retried.
 - Verify a base re-test (Ping / `Test Displayed Models`) keeps a previously
