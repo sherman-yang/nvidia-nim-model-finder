@@ -24,7 +24,7 @@ export NVIDIA_API_KEY="your_actual_key"
 - Verify repeated `Model ID` values are not rendered as duplicate rows.
 - Verify the table contains flattened metadata columns in addition to the pinned columns.
 - Verify the pinned columns include `Labels` between `Publisher` and `Context (Card)`, and that `Context (Deployed)` sits between `Context (Card)` and `Max Output`.
-- Verify the capability columns `Reasoning`, `Struct Output`, `Parallel Tools`, `Required TC`, and `Vision` appear between `Tool Support` and `Tested At`.
+- Verify the columns `Reasoning (default)`, `Reasoning Probe`, `Struct Output`, `Parallel Tools`, `Required TC`, and `Vision` appear between `Tool Support` and `Tested At`.
 
 ### First-Time Setup (Empty model_specs.json)
 
@@ -77,8 +77,9 @@ export NVIDIA_API_KEY="your_actual_key"
 - Verify a 503 "All workers are busy" response during the deployed-limits probe
   leaves the row retryable (status `backend_error`) instead of caching `Unknown`.
 - Verify `Context (Card)` is unchanged by the ping — it comes from `model_specs.json` only.
-- Verify the `Reasoning` cell shows `reasoning_content`, `think_tags`, or `none`
-  after a successful availability probe.
+- Verify the `Reasoning (default)` cell shows `reasoning_content`, `think_tags`,
+  or `none` after a successful availability probe, and its tooltip explains
+  that `none` reflects only the default response, not capability.
 - Verify `Tool Support` is:
   - blank before test completion
   - `true` when tool calls are observed
@@ -112,11 +113,41 @@ export NVIDIA_API_KEY="your_actual_key"
 - If a model accepts a tool request but stops with `finish_reason="length"` before returning a tool call, verify the backend advances to the next token budget; a completed text answer must advance to the next variant instead.
 - Click `Stop Testing` and verify the batch run stops.
 
+### Deep Context Probe
+
+- Test a few rows so they have live results, then click `Probe Deployed Ctx`.
+- Verify only rows with a latency result and a blank `Context (Deployed)` are
+  probed; rows with numeric deployed values are never re-probed.
+- For a silent-clamp model (e.g. `deepseek-ai/deepseek-v4-pro`), verify the
+  cell changes to `Untestable` and the tooltip explains that no rejection
+  boundary exists.
+- For a model whose rejection error is parseable, verify the value fills after
+  a single request.
+- Verify a model that disappeared from the endpoint (404) aborts the probe
+  after one request instead of walking the whole bisection.
+- Verify the run stays paced: with `PROBE_TRACE=1`, consecutive
+  `Deep context probe` log lines are at least the fixed spacing apart, and a
+  full bisection stays within `DEEP_CONTEXT_PROBE_MAX_ATTEMPTS=36` requests.
+- Hover `Context (Deployed)` after a bisection and verify the tooltip states
+  the boundary, the usage-reported prompt tokens, and whether the boundary
+  shifted with prompt size.
+- Hold `Shift` and click `Probe Deployed Ctx`; verify `Untestable` rows are
+  retried.
+- Verify a base re-test (Ping / `Test Displayed Models`) keeps a previously
+  bisected `Context (Deployed)` value.
+- Verify only one batch runs at a time across all three batch buttons.
+
 ### Capability Testing
 
 - Click `Test Capabilities` and verify displayed rows with untested
-  capabilities are probed serially, updating `Struct Output`, `Parallel Tools`,
-  `Required TC`, and `Vision`.
+  capabilities are probed serially, updating `Reasoning Probe`,
+  `Struct Output`, `Parallel Tools`, `Required TC`, and `Vision`.
+- Verify a model whose `Reasoning (default)` is `reasoning_content` or
+  `think_tags` gets `Reasoning Probe = default_on` without extra requests.
+- For a model with `Reasoning (default) = none` (e.g.
+  `deepseek-ai/deepseek-v4-pro`), verify the probe tries the non-trivial
+  prompt and both `chat_template_kwargs` variants, and the tooltip records
+  which attempt (if any) surfaced reasoning.
 - Verify rows whose live state is `Inactive` or `Error` are skipped.
 - Verify a row with a current available cache entry does not re-run the base
   probes (capability-only fast path): its latency and tool support values stay

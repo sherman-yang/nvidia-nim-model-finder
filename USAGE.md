@@ -82,18 +82,29 @@ Click `Test Displayed Models` to batch-test the rows that are currently displaye
 
 Click `Test Capabilities` to batch-probe the displayed rows for capabilities beyond basic tool support. For each model that is available, the backend probes:
 
+- **Reasoning support** — answers whether the model can produce reasoning output at all, unlike `Reasoning (default)` which only records the default response. `default_on` = reasoning visible without any toggle (including models that skip thinking on trivial prompts but engage it on a real question); `toggleable` = reasoning appears only with `chat_template_kwargs` (`thinking` or `enable_thinking`, tried in turn); `none_observed` = nothing surfaced reasoning. Zero extra requests when the default response already showed reasoning; up to 3 otherwise.
 - **Structured output** — `response_format: {type: "json_schema"}` and NVIDIA's `nvext: {guided_json}` extension. `true` means at least one mechanism returned schema-conforming JSON; the tooltip shows which.
 - **`tool_choice: "required"`** — `true` only when the forced request actually returns a tool call.
 - **Parallel tool calls** — a two-city task; `true` needs at least two `tool_calls` in one response.
 - **Vision** — an `image_url` data-URI request, probed only for models whose card lists an image input modality.
 
-Rows whose capabilities were already probed are skipped; hold `Shift` while clicking to force re-probing. Rows with a current available cache entry skip the base probes and run capabilities only. Capability probes use the same global rate limiter — expect roughly 5–7 paced requests per model.
+Rows whose capabilities were already probed are skipped; hold `Shift` while clicking to force re-probing. Rows with a current available cache entry skip the base probes and run capabilities only. Capability probes use the same global rate limiter — expect roughly 5–10 paced requests per model.
+
+### Probe Deployed Ctx
+
+Click `Probe Deployed Ctx` to bisect the deployed context window for displayed rows that completed a base test but whose `Context (Deployed)` is still blank. Per model:
+
+1. One oversized `max_tokens` request classifies the backend. HTTP `200` means the server clamps silently — there is no rejection boundary to search, so the cell shows **`Untestable`** and the row is skipped next time (hold `Shift` to retry those too).
+2. A `400` whose text discloses the limit fills the value in one request.
+3. An unparseable `400` proves a boundary exists; the probe bisects `max_tokens` to it (up to ~29 paced requests, roughly a minute per model at the default limiter), then one padded-prompt request decides what the boundary means: if it shifts with prompt size, it is the context window (`Context (Deployed)` = boundary + prompt tokens); if not, it is an independent completion cap and fills `Max Output` instead.
+
+Inconclusive runs (timeout, backend error, rate limit) change nothing and stay retryable. Hover the `Context (Deployed)` cell to read how the value was established.
 
 ## Understanding The Key Columns
 
 - `Labels`: Plain capability tags pulled from the build.nvidia.com model card (for example `MoE`, `agentic`, `coding`, `Multimodal`, `Tool Use`). Sortable and searchable through the global filter. System labels containing `:` are stripped.
 - `Context (Card)`: Comes from `model_specs.json`, populated from the publisher's model card on `build.nvidia.com`. Shows `Not Tested` when no spec entry exists for the model. Refresh via `Force Refresh Data`.
-- `Context (Deployed)`: The context window the hosted endpoint actually enforces, parsed from its validation error during the deployed-limits probe. Blank for models that silently clamp oversized requests. When card and deployed values differ, the deployed value is what your requests are really bound by.
+- `Context (Deployed)`: The context window the hosted endpoint actually enforces, parsed from its validation error during the deployed-limits probe (or established by the `Probe Deployed Ctx` bisection). `Untestable` means the server clamps silently and no rejection boundary exists. When card and deployed values differ, the deployed value is what your requests are really bound by.
 - `Max Output`: Comes from `model_specs.json` when the card states a value. Otherwise the live probe reports `Context-bound` — hosted models limit completion length by (deployed context − input tokens), with no separate completion cap. Falls back to `Unknown`, `Inactive`, or `Error` when the probe cannot classify the response. Hover this cell to inspect hidden source/status details such as `deployed_context`, `no_limit_reported`, `parse_failed`, or `timeout`.
 - `Latency (ms)`: Populated only after a successful live probe.
 - `Tool Support`:
@@ -101,7 +112,8 @@ Rows whose capabilities were already probed are skipped; hold `Shift` while clic
   - `true` = tool calling support confirmed
   - `false` = explicit unsupported-tool evidence from every attempted variant, or a forced named `tool_choice` that was accepted but ignored
 - The backend tries tool-calling payload variants with early stop, expands the unsupported classification for tool-field validation errors, increases token budgets only on truncation, and keeps inconclusive rows blank instead of forcing a false result.
-- `Reasoning`: How the model surfaced reasoning output during the availability probe — `reasoning_content` (dedicated response field), `think_tags` (`<think>` inside `content`), or `none`.
+- `Reasoning (default)`: How the model surfaced reasoning output in the DEFAULT availability response — `reasoning_content` (dedicated response field), `think_tags` (`<think>` inside `content`), or `none`. **`none` does not mean the model cannot reason** — hybrid models often keep thinking off by default or skip it on trivial prompts; check `Reasoning Probe`.
+- `Reasoning Probe`: The capability answer from `Test Capabilities` — `default_on`, `toggleable` (needs a `chat_template_kwargs` flag), or `none_observed`. Hover for which attempt surfaced reasoning and in what form.
 - `Struct Output`, `Parallel Tools`, `Required TC`, `Vision`: Capability probe results (see `Test Capabilities` above). Blank means untested, not applicable, or inconclusive — hover for the stored detail.
 - `Rate Limited`: the NVIDIA API returned `429 Too Many Requests`. These rows are left retryable instead of being treated as confirmed failures.
 - `Tested At`: Local timestamp saved with the last completed live probe.
@@ -144,7 +156,8 @@ The same refresh can also be triggered from the command line: `npm run populate-
 - `Unknown` with max-output status `parse_failed`: the endpoint rejected the oversized token test with an error format the parser does not recognize — hover the cell to read the raw error, which is worth reporting so the pattern can be added.
 - `Not Tested` in `Context (Card)`: no entry exists in `model_specs.json` for this model. Run `Force Refresh Data` (or `npm run populate-specs`) to repopulate.
 - numeric `Context (Card)` value: pulled from `model_specs.json` (publisher's model card on build.nvidia.com).
-- blank `Context (Deployed)`: the model silently clamps oversized requests (no validation error to parse) or has not completed a live test yet.
+- blank `Context (Deployed)`: the model has not completed a live test yet, or the limits probe could not parse a value — run `Probe Deployed Ctx` to bisect it.
+- `Untestable` in `Context (Deployed)`: the deep probe confirmed the server accepts any `max_tokens` (silent clamp); no rejection boundary exists to measure.
 - `Rate Limited`: the backend hit NVIDIA's request cap and backed off. Retry the row later or rerun the batch after the cooldown window.
 - `Inactive`: the availability test failed for that model.
 - `Error`: the probe failed before a usable result could be determined.

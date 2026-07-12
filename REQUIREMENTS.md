@@ -29,7 +29,8 @@ Provide a local dashboard for inspecting the free model catalog on `build.nvidia
   - `Max Output`
   - `Latency (ms)`
   - `Tool Support`
-  - `Reasoning`
+  - `Reasoning (default)`
+  - `Reasoning Probe`
   - `Struct Output`
   - `Parallel Tools`
   - `Required TC`
@@ -87,11 +88,27 @@ Provide a local dashboard for inspecting the free model catalog on `build.nvidia
   not mark accepted-but-truncated tool probe responses as confirmed false.
 - Tool support probes must use timeout tiers and early-stop decisions so slow
   models do not run every request variant after a terminal result is known.
-- Capability probes (structured output via `response_format` json_schema and
-  `nvext.guided_json`, `tool_choice: "required"`, parallel tool calls, vision)
-  must be opt-in (`caps=1` / `Test Capabilities`), must run only against
-  available models, must validate returned content rather than trusting HTTP
-  acceptance, and must go through the same global rate limiter.
+- Capability probes (reasoning support, structured output via
+  `response_format` json_schema and `nvext.guided_json`,
+  `tool_choice: "required"`, parallel tool calls, vision) must be opt-in
+  (`caps=1` / `Test Capabilities`), must run only against available models,
+  must validate returned content rather than trusting HTTP acceptance, and
+  must go through the same global rate limiter.
+- The default-response reasoning observation (`Reasoning (default)`) must be
+  presented as an observation, not a capability verdict; the capability
+  verdict (`Reasoning Probe`: `default_on` / `toggleable` / `none_observed`)
+  must come from the capability probe, which tries a non-trivial prompt and
+  the `chat_template_kwargs` thinking flags before concluding
+  `none_observed`.
+- A dedicated deep-context action (`Probe Deployed Ctx`) must bisect the
+  `max_tokens` acceptance boundary only for rows that completed a base test
+  with a blank deployed context. A silently-clamping backend (oversized
+  request accepted with HTTP 200) must be marked `Untestable` rather than
+  guessed. A discovered boundary must be attributed via a padded-prompt check:
+  boundary shifts with prompt size → context window; boundary unchanged →
+  independent completion cap recorded in `Max Output`. The run must be capped
+  (`DEEP_CONTEXT_PROBE_MAX_ATTEMPTS`), abort on model-unavailable/auth errors,
+  and never overwrite established values on inconclusive outcomes.
 - Probe cache entries must carry a schema/config version and stale entries must
   not be merged into current model rows.
 - Batch testing must support:

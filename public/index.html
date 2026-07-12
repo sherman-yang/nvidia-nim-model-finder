@@ -48,8 +48,11 @@
         title="Click to test unknown models. Hold Shift + Click to force re-test ALL models.">Test Displayed
         Models</button>
       <button id="test-caps-btn" type="button" class="test-btn"
-        title="Probe structured output, tool_choice required, parallel tool calls, and vision for displayed available models. Hold Shift + Click to force re-probing.">Test
+        title="Probe reasoning support, structured output, tool_choice required, parallel tool calls, and vision for displayed available models. Hold Shift + Click to force re-probing.">Test
         Capabilities</button>
+      <button id="probe-deployed-btn" type="button" class="test-btn"
+        title="Bisect the deployed context window for tested rows whose Context (Deployed) is still blank. Silent-clamp models are marked Untestable. Hold Shift + Click to also retry Untestable rows.">Probe
+        Deployed Ctx</button>
       <div id="batch-progress-container" class="batch-progress-container" hidden>
         <progress id="batch-progress" value="0" max="100"></progress>
         <span id="batch-status" class="batch-status"></span>

@@ -59,7 +59,8 @@ Each row begins with stable fields such as:
 - `maxOutputTokens`
 - `latencyMs`
 - `toolSupport`
-- `reasoningExposure`
+- `reasoningExposure` (default-response observation, shown as `Reasoning (default)`)
+- `reasoningSupport` (capability probe, shown as `Reasoning Probe`)
 - `structuredOutput`
 - `parallelToolCalls`
 - `toolChoiceRequired`
@@ -69,9 +70,9 @@ Each row begins with stable fields such as:
 All remaining metadata keys are flattened and appended as sortable columns.
 
 `toolSupportChecked`, `toolSupportReason`, `toolSupportSummary`, `rateLimited`,
-`capsChecked`, and the per-capability `*Detail` fields are stored internally
-and persisted in cache, but hidden from the table (details surface as cell
-tooltips).
+`capsChecked`, `deployedContextDetail`, and the per-capability `*Detail` fields
+are stored internally and persisted in cache, but hidden from the table
+(details surface as cell tooltips).
 
 ## Live Test Flow
 
@@ -138,6 +139,7 @@ body, the consumer falls back to parsing it as a non-streaming completion.
    - leaves `toolSupportChecked=false` if the probe is rate-limited, times out, or returns any other inconclusive error
 
 4. Capability probes (`caps=1` only, after availability is confirmed)
+   - reasoning support: distinguishes capability from the `reasoningExposure` default observation. When the default availability response already showed reasoning, the verdict is `default_on` at zero request cost. Otherwise up to three requests with a non-trivial prompt: plain (reasoning appearing here is also `default_on` — trivial prompts just skip it), then `chat_template_kwargs: {"thinking": true}`, then `{"enable_thinking": true}` (the flag name differs by model family). Reasoning surfacing only under a flag is `toggleable`; nothing surfacing is `none_observed`
    - structured output: one request with `response_format: {type: "json_schema"}` and one with `nvext: {guided_json}`; each verdict is based on the returned content actually parsing into the requested schema, not just HTTP acceptance. `structuredOutput` is `true` when either mechanism works, `false` when both are rejected or ignored, blank otherwise
    - `tool_choice: "required"`: `true` only when a tool call comes back; an accepted request without a call is `false` (parameter ignored)
    - parallel tool calls: a two-city weather task with `parallel_tool_calls: true` (retried without the parameter if the backend rejects it); `true` needs ≥2 tool calls in one response, exactly 1 is `false`, none is inconclusive
@@ -148,6 +150,49 @@ body, the consumer falls back to parsing it as a non-streaming completion.
    - a base-only re-test preserves previously stored capability fields
 
 The final result is written to `model_limits_cache.json` and the in-memory payload cache is invalidated.
+
+## Deep Context Probe
+
+`GET /api/deep-context-probe?model=...` targets one model that already has a
+successful base test (`isAvailable === true` in a current-schema cache entry,
+otherwise `409`) but whose `deployedContextLength` is still blank. Numeric
+values return immediately without probing. The flow
+(`probeDeployedContextBinary`):
+
+1. Re-send the oversized `max_tokens` request once:
+   - HTTP `200` → the server clamps silently; no rejection boundary exists, so
+     the row is marked `Untestable` (a terminal display value).
+   - parseable `400` → the error discloses the limit; done in one request.
+   - unparseable `400` → a rejection boundary exists; bisect `max_tokens`
+     over `(0, OUTPUT_LIMIT_MAX_TOKENS)` to the largest accepted value.
+2. During bisection, accepted probes request `stream_options:
+   {include_usage: true}` to capture the exact prompt token count (dropped
+   after one retry if the backend rejects the parameter). Rejections whose
+   error classifies as model-unavailable or auth failure abort immediately
+   instead of walking the whole search. A bisection rejection that happens to
+   match a known limit pattern short-circuits to the parsed value.
+3. Attribution check: one probe repeats the boundary budget with a
+   ~1200-token padded prompt.
+   - Rejected → the boundary is (context − input): `deployedContextLength` =
+     boundary + usage-reported prompt tokens (when usage is unavailable the
+     boundary alone is stored and the detail notes the missing dozen-odd
+     prompt tokens).
+   - Accepted → the boundary is an independent completion cap:
+     `maxOutputTokens` gets the numeric cap (status `output_cap`) and
+     `Context (Deployed)` is marked `Untestable`.
+
+Every request goes through `postProbeRequest` (global rate limiter). The whole
+run is capped by `DEEP_CONTEXT_PROBE_MAX_ATTEMPTS` (`36` by default; full
+convergence needs ~29). Conclusive outcomes merge into the existing cache
+entry (base and capability fields preserved) and set the hidden
+`deployedContextDetail` shown as the cell tooltip; inconclusive outcomes
+(timeout, backend error, rate limit, unavailable, attempt cap) leave the entry
+untouched so the row stays retryable. The response is the cache entry plus
+non-persisted `deepProbeOutcome` / `deepProbeDetail` fields.
+
+Base re-tests and rate-limited runs never wipe an established
+`deployedContextLength`: `/api/test-model` carries the previous value forward
+whenever the new run could not re-learn it.
 
 ## Persistent Files And Caches
 
@@ -163,7 +208,7 @@ There are three layers of persisted state:
   - stores per-model live probe results across page reloads and server restarts
   - each entry includes `probeSchemaVersion` and a probe configuration snapshot
   - stale entries from older schema/config combinations are ignored instead of merged into current rows
-  - `POST /api/reset-cache` accepts `scope`: `"all"` drops the entry, `"base"` drops base-probe fields while keeping completed capability results, `"caps"` drops capability fields only. Entries reduced to capability fields carry no availability data, so the merged row stays in its untested `Test` state
+  - `POST /api/reset-cache` accepts `scope`: `"all"` drops the entry, `"base"` drops base-probe fields while keeping completed capability results and deep-probed deployed-context values, `"caps"` drops capability fields only. Entries reduced this way carry no availability data, so the merged row stays in its untested `Test` state
 
 - Persistent spec data
   - file: `model_specs.json` (committed to the repo)
@@ -224,6 +269,15 @@ The frontend:
 - The batch runner does not insert any artificial delay between models — pacing is handled by the backend's global model-probe rate limiter (`PROBE_RATE_LIMIT_RPM`, default 39 RPM, with at least a 1550 ms minimum gap between any two outgoing `/v1/chat/completions` probe requests).
 - The limiter is intentionally fixed-spacing. Do not replace it with token-bucket behavior; staying strictly below 40 RPM is required.
 - If a row's limits probe ends in a retryable state after a run, or the row is marked `Rate Limited`, it is retried once back-to-back. The rate limiter ensures the retry's first probe also waits its turn.
+
+### Deep Context Probe Batch
+
+- `Probe Deployed Ctx` runs `/api/deep-context-probe` serially for displayed
+  rows that completed a base test (`liveTest` shows a latency) and whose
+  `deployedContextLength` is blank. Numeric values are never re-probed.
+- `Shift + Click` also retries rows previously marked `Untestable`.
+- Only one batch (base, capability, or deep) runs at a time; all share the
+  progress bar and the same backend rate limiter.
 
 ### Capability Batch Testing
 
@@ -291,6 +345,7 @@ Supported environment variables:
 - `TOOL_SUPPORT_FALLBACK_TIMEOUT_MS`
 - `CAPS_PROBE_MAX_TOKENS`
 - `CAPS_PROBE_TIMEOUT_MS`
+- `DEEP_CONTEXT_PROBE_MAX_ATTEMPTS`
 - `PROBE_MAX_429_RETRIES`
 - `PROBE_429_BACKOFF_MS`
 - `POPULATE_CONCURRENCY`

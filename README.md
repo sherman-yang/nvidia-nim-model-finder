@@ -20,8 +20,9 @@ and refresh behavior that rebuilds local model-card data from NVIDIA sources.
   actually enforces, parsed from its own validation errors (it can be smaller
   than the model card claims)
 - Live probe results for availability, latency, max output semantics, tool
-  support, and how reasoning output is exposed
-- Optional capability probes per model: structured output
+  support, and how reasoning output is exposed in the default response
+- Optional capability probes per model: reasoning support (default-on /
+  toggleable / none observed), structured output
   (`response_format` json_schema and `nvext.guided_json`),
   `tool_choice: "required"`, parallel tool calls, and vision input
 - Right-click cURL examples for the selected model
@@ -60,8 +61,10 @@ search filter.
 | Ping / Re-test | Runs a live probe for one row. Requires `NVIDIA_API_KEY`. |
 | Test Displayed Models | Batch-tests displayed rows that are missing complete live probe data. Requires `NVIDIA_API_KEY`. |
 | Shift + Click on Test Displayed Models | Forces a re-test of every displayed row (capability results are preserved). |
-| Test Capabilities | Batch-runs the capability probes (structured output, `tool_choice: "required"`, parallel tool calls, vision) for displayed rows whose capabilities are untested. Requires `NVIDIA_API_KEY`. |
+| Test Capabilities | Batch-runs the capability probes (reasoning support, structured output, `tool_choice: "required"`, parallel tool calls, vision) for displayed rows whose capabilities are untested. Requires `NVIDIA_API_KEY`. |
 | Shift + Click on Test Capabilities | Forces capability re-probing of every displayed row. |
+| Probe Deployed Ctx | Bisects the deployed context window for displayed rows that completed a base test but whose `Context (Deployed)` is still blank. Silent-clamp models are marked `Untestable`. Requires `NVIDIA_API_KEY`. |
+| Shift + Click on Probe Deployed Ctx | Also retries rows previously marked `Untestable`. |
 | Force Refresh Data | Clears probe cache, reloads `/v1/models`, re-pulls model cards, rebuilds `model_specs.json`, and reloads table data. |
 
 ## Data Sources
@@ -122,16 +125,36 @@ total duration of any one streamed attempt.
    (`forced_tool_choice_ignored`); call text found in `content` with empty
    `tool_calls` is flagged as a suspected parser failure.
 4. Capability probes (only with `caps=1`, after the model proved available):
-   structured output via `response_format: {type:"json_schema"}` and via
-   `nvext: {guided_json}` (validated against the returned JSON, not just HTTP
-   acceptance), `tool_choice: "required"`, parallel tool calls (two-city
-   weather task expecting ≥2 `tool_calls`), and vision (`image_url` data URI,
-   probed only for models whose card lists an image input modality).
+   reasoning support (see below), structured output via
+   `response_format: {type:"json_schema"}` and via `nvext: {guided_json}`
+   (validated against the returned JSON, not just HTTP acceptance),
+   `tool_choice: "required"`, parallel tool calls (two-city weather task
+   expecting ≥2 `tool_calls`), and vision (`image_url` data URI, probed only
+   for models whose card lists an image input modality).
+
+`Reasoning (default)` records only how the DEFAULT availability response
+looked — `none` there does not mean the model cannot reason (hybrid models
+often keep thinking off by default or skip it on trivial prompts). The
+`Reasoning Probe` capability column answers the capability question: it sends
+a non-trivial prompt, then tries `chat_template_kwargs: {"thinking": true}`
+and `{"enable_thinking": true}`, and reports `default_on`, `toggleable`, or
+`none_observed`.
 
 `Context (Card)` comes from model-card specs. `Context (Deployed)` comes from
 the deployed-limits probe and is authoritative for what the endpoint actually
 accepts — hosted deployments are sometimes smaller than the card claims (e.g.
 cards stating 1M tokens while the deployment rejects above ~200K).
+
+A separate `Probe Deployed Ctx` button (`GET /api/deep-context-probe`) targets
+tested rows whose `Context (Deployed)` stayed blank. It re-sends the oversized
+`max_tokens` request once: HTTP 200 means the server clamps silently — no
+rejection boundary exists, so the row is marked `Untestable`; a parseable 400
+fills the value directly; an unparseable 400 proves a boundary exists, which
+the probe then bisects (up to `DEEP_CONTEXT_PROBE_MAX_ATTEMPTS`, default 36,
+paced requests). After convergence one padded-prompt request decides the
+boundary's meaning: if it shifts with prompt size it is (context − input) and
+`Context (Deployed)` = boundary + usage-reported prompt tokens; if it does not
+shift it is an independent completion cap and fills `Max Output` instead.
 
 ## Rate Limiting
 
@@ -154,6 +177,7 @@ token-bucket behavior; model probe calls must stay strictly below NVIDIA's
 | `AVAILABILITY_INITIAL_TIMEOUT_MS` | `30000` | Availability probe idle timeout |
 | `OUTPUT_LIMIT_INITIAL_TIMEOUT_MS` | `30000` | First deployed-limits probe timeout |
 | `OUTPUT_LIMIT_FALLBACK_TIMEOUT_MS` | `120000` | Fallback deployed-limits probe timeout |
+| `DEEP_CONTEXT_PROBE_MAX_ATTEMPTS` | `36` | Request cap per model for the bisection probe |
 
 Rows that hit rate limits stay retryable instead of being cached as normal
 failures.
@@ -184,6 +208,7 @@ load `.env` files.
 | `TOOL_SUPPORT_FALLBACK_TIMEOUT_MS` | `120000` | Fallback tool support probe timeout |
 | `CAPS_PROBE_MAX_TOKENS` | `2048` | Token budget for capability probes |
 | `CAPS_PROBE_TIMEOUT_MS` | `60000` | Idle timeout for capability probes |
+| `DEEP_CONTEXT_PROBE_MAX_ATTEMPTS` | `36` | Request cap per model for the deployed-context bisection |
 | `POPULATE_CONCURRENCY` | `6` | Concurrent model-card fetches |
 | `POPULATE_TIMEOUT_MS` | `20000` | Per model-card request timeout |
 | `NGC_BASE` | `https://api.ngc.nvidia.com/v2` | NGC catalog API base |
@@ -217,7 +242,10 @@ npm run populate-specs  # rebuild model_specs.json from NVIDIA model cards
   own validation errors, and capabilities only by probing.
 - Models that silently clamp an oversized `max_tokens` (HTTP 200 instead of a
   validation error) expose no deployed context value; for those rows
-  `Context (Deployed)` stays blank and `Max Output` shows `Context-bound`.
+  `Context (Deployed)` stays blank (`Untestable` after a `Probe Deployed Ctx`
+  run) and `Max Output` shows `Context-bound`. No boundary exists to bisect —
+  discovering their real limit would require uploading megabyte-scale prompts,
+  which the app deliberately does not do.
 - Large batch tests can take time because model probe calls are paced to stay
   below NVIDIA's free-tier request limit.
 

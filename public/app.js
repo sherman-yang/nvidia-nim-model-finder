@@ -5,6 +5,7 @@ const filterToolSupportChk = document.getElementById("filter-tool-support-chk");
 const refreshBtn = document.getElementById("refresh-btn");
 const testDisplayedBtn = document.getElementById("test-displayed-btn");
 const testCapsBtn = document.getElementById("test-caps-btn");
+const probeDeployedBtn = document.getElementById("probe-deployed-btn");
 const batchProgressContainer = document.getElementById("batch-progress-container");
 const batchProgress = document.getElementById("batch-progress");
 const batchStatus = document.getElementById("batch-status");
@@ -33,7 +34,8 @@ const COLUMN_WIDTHS = {
   maxOutputTokens: 130,
   latencyMs: 110,
   toolSupport: 110,
-  reasoningExposure: 140,
+  reasoningExposure: 150,
+  reasoningSupport: 140,
   structuredOutput: 120,
   parallelToolCalls: 110,
   toolChoiceRequired: 120,
@@ -63,6 +65,7 @@ const state = {
 let activeUsageSnippets = null;
 let isBatchTesting = false;
 let isCapsBatchTesting = false;
+let isDeepCtxTesting = false;
 let batchTestAbortController = null;
 
 // Limits-probe statuses that mean "nothing more to learn from re-testing".
@@ -118,7 +121,11 @@ function applyApiKeyGating() {
   testCapsBtn.disabled = disabled;
   testCapsBtn.title = disabled
     ? why
-    : "Probe structured output, tool_choice:\"required\", parallel tool calls, and vision for displayed available models. Hold Shift + Click to force re-probing.";
+    : "Probe reasoning support, structured output, tool_choice:\"required\", parallel tool calls, and vision for displayed available models. Hold Shift + Click to force re-probing.";
+  probeDeployedBtn.disabled = disabled;
+  probeDeployedBtn.title = disabled
+    ? why
+    : "Bisect the deployed context window for tested rows whose Context (Deployed) is still blank. Silent-clamp models are marked Untestable. Hold Shift + Click to also retry Untestable rows.";
 }
 
 function setStatus(text) {
@@ -402,7 +409,8 @@ function makeHeaderLabel(columnKey) {
   if (columnKey === "maxOutputTokens") return "Max Output";
   if (columnKey === "latencyMs") return "Latency (ms)";
   if (columnKey === "toolSupport") return "Tool Support";
-  if (columnKey === "reasoningExposure") return "Reasoning";
+  if (columnKey === "reasoningExposure") return "Reasoning (default)";
+  if (columnKey === "reasoningSupport") return "Reasoning Probe";
   if (columnKey === "structuredOutput") return "Struct Output";
   if (columnKey === "parallelToolCalls") return "Parallel Tools";
   if (columnKey === "toolChoiceRequired") return "Required TC";
@@ -525,6 +533,7 @@ async function runLiveTest(row, btn, isRetry = false) {
     row.latencyMs = "";
     row.contextLength = "Not Tested";
     row.deployedContextLength = "";
+    row.deployedContextDetail = "";
     row.maxOutputTokens = "Not Tested";
     row.toolSupport = "";
     row.toolSupportChecked = false;
@@ -565,6 +574,7 @@ async function runLiveTest(row, btn, isRetry = false) {
     row.latencyMs = data.latencyMs;
     row.contextLength = data.contextLength;
     row.deployedContextLength = data.deployedContextLength ?? "";
+    row.deployedContextDetail = data.deployedContextDetail || "";
     row.maxOutputTokens = data.maxOutputTokens;
     row.toolSupport = data.toolSupportChecked ? Boolean(data.toolSupport) : "";
     row.toolSupportChecked = Boolean(data.toolSupportChecked);
@@ -573,6 +583,8 @@ async function runLiveTest(row, btn, isRetry = false) {
     row.availabilityStatus = data.availabilityStatus || "";
     row.availabilitySummary = data.availabilitySummary || "";
     row.reasoningExposure = data.reasoningExposure || "";
+    row.reasoningSupport = data.reasoningSupport ?? "";
+    row.reasoningSupportDetail = data.reasoningSupportDetail || "";
     row.maxOutputTokensSource = data.maxOutputTokensSource || "";
     row.maxOutputTokensStatus = data.maxOutputTokensStatus || "";
     row.maxOutputTokensSummary = data.maxOutputTokensSummary || "";
@@ -608,6 +620,7 @@ async function runLiveTest(row, btn, isRetry = false) {
     row.liveTest = "Error";
     row.contextLength = "Error";
     row.deployedContextLength = "";
+    row.deployedContextDetail = "";
     row.maxOutputTokens = "Error";
     row.toolSupport = "";
     row.toolSupportChecked = false;
@@ -638,8 +651,8 @@ async function runBatchTest(force = false) {
     batchProgressContainer.hidden = true;
     return;
   }
-  if (isCapsBatchTesting) {
-    return; // one batch at a time; the caps batch owns the progress bar
+  if (isCapsBatchTesting || isDeepCtxTesting) {
+    return; // one batch at a time; the other batch owns the progress bar
   }
 
   const visibleRows = getFilteredAndSortedRows();
@@ -649,6 +662,7 @@ async function runBatchTest(force = false) {
   testDisplayedBtn.textContent = "Stop Testing";
   testDisplayedBtn.style.backgroundColor = "#d32f2f";
   testCapsBtn.disabled = true;
+  probeDeployedBtn.disabled = true;
   batchProgress.max = visibleRows.length;
   batchProgress.value = 0;
   batchProgressContainer.hidden = false;
@@ -673,6 +687,7 @@ async function runBatchTest(force = false) {
       row.latencyMs = "";
       row.contextLength = "Not Tested";
       row.deployedContextLength = "";
+      row.deployedContextDetail = "";
       row.maxOutputTokens = "Not Tested";
       row.toolSupport = "";
       row.toolSupportChecked = false;
@@ -750,6 +765,7 @@ async function runBatchTest(force = false) {
   testDisplayedBtn.textContent = "Test Displayed Models";
   testDisplayedBtn.style.backgroundColor = "";
   testCapsBtn.disabled = !state.apiKeyConfigured;
+  probeDeployedBtn.disabled = !state.apiKeyConfigured;
   batchProgressContainer.hidden = true;
   render(); // restore normal status text
 }
@@ -763,11 +779,12 @@ async function runCapsBatchTest(force = false) {
     testCapsBtn.textContent = "Test Capabilities";
     testCapsBtn.style.backgroundColor = "";
     testDisplayedBtn.disabled = !state.apiKeyConfigured;
+    probeDeployedBtn.disabled = !state.apiKeyConfigured;
     batchProgressContainer.hidden = true;
     return;
   }
-  if (isBatchTesting) {
-    return; // one batch at a time; the base batch owns the progress bar
+  if (isBatchTesting || isDeepCtxTesting) {
+    return; // one batch at a time; the other batch owns the progress bar
   }
 
   const visibleRows = getFilteredAndSortedRows();
@@ -777,6 +794,7 @@ async function runCapsBatchTest(force = false) {
   testCapsBtn.textContent = "Stop Capability Testing";
   testCapsBtn.style.backgroundColor = "#d32f2f";
   testDisplayedBtn.disabled = true;
+  probeDeployedBtn.disabled = true;
   batchProgress.max = visibleRows.length;
   batchProgress.value = 0;
   batchProgressContainer.hidden = false;
@@ -795,6 +813,8 @@ async function runCapsBatchTest(force = false) {
       console.error("Failed to reset caps cache on backend", e);
     }
     for (const row of visibleRows) {
+      row.reasoningSupport = "";
+      row.reasoningSupportDetail = "";
       row.structuredOutput = "";
       row.structuredOutputDetail = "";
       row.parallelToolCalls = "";
@@ -835,6 +855,7 @@ async function runCapsBatchTest(force = false) {
       row.latencyMs = data.latencyMs;
       row.contextLength = data.contextLength;
       row.deployedContextLength = data.deployedContextLength ?? "";
+      row.deployedContextDetail = data.deployedContextDetail || "";
       row.maxOutputTokens = data.maxOutputTokens;
       row.toolSupport = data.toolSupportChecked ? Boolean(data.toolSupport) : "";
       row.toolSupportChecked = Boolean(data.toolSupportChecked);
@@ -843,6 +864,8 @@ async function runCapsBatchTest(force = false) {
       row.availabilityStatus = data.availabilityStatus || "";
       row.availabilitySummary = data.availabilitySummary || "";
       row.reasoningExposure = data.reasoningExposure || "";
+      row.reasoningSupport = data.reasoningSupport ?? "";
+      row.reasoningSupportDetail = data.reasoningSupportDetail || "";
       row.maxOutputTokensSource = data.maxOutputTokensSource || "";
       row.maxOutputTokensStatus = data.maxOutputTokensStatus || "";
       row.maxOutputTokensSummary = data.maxOutputTokensSummary || "";
@@ -867,6 +890,90 @@ async function runCapsBatchTest(force = false) {
   testCapsBtn.textContent = "Test Capabilities";
   testCapsBtn.style.backgroundColor = "";
   testDisplayedBtn.disabled = !state.apiKeyConfigured;
+  probeDeployedBtn.disabled = !state.apiKeyConfigured;
+  batchProgressContainer.hidden = true;
+  render();
+}
+
+// Deep context probe batch: only rows that already completed a successful
+// base test but whose Context (Deployed) is still blank. The backend bisects
+// the max_tokens acceptance boundary; silent-clamp models come back as
+// "Untestable". Serial like the other batches — pacing comes from the
+// backend's global probe rate limiter.
+async function runDeepCtxBatch(force = false) {
+  if (isDeepCtxTesting) {
+    if (batchTestAbortController) batchTestAbortController.abort();
+    isDeepCtxTesting = false;
+    probeDeployedBtn.textContent = "Probe Deployed Ctx";
+    probeDeployedBtn.style.backgroundColor = "";
+    testDisplayedBtn.disabled = !state.apiKeyConfigured;
+    testCapsBtn.disabled = !state.apiKeyConfigured;
+    batchProgressContainer.hidden = true;
+    return;
+  }
+  if (isBatchTesting || isCapsBatchTesting) {
+    return; // one batch at a time; the other batch owns the progress bar
+  }
+
+  const visibleRows = getFilteredAndSortedRows();
+  const targets = visibleRows.filter((row) => {
+    const tested = typeof row.liveTest === "string" && row.liveTest.includes("ms");
+    if (!tested || typeof row.deployedContextLength === "number") {
+      return false;
+    }
+    return force ? true : row.deployedContextLength === "";
+  });
+  if (targets.length === 0) {
+    setStatus("Deep context probe: no displayed rows are tested with a blank Context (Deployed).");
+    return;
+  }
+
+  isDeepCtxTesting = true;
+  probeDeployedBtn.textContent = "Stop Deployed Probe";
+  probeDeployedBtn.style.backgroundColor = "#d32f2f";
+  testDisplayedBtn.disabled = true;
+  testCapsBtn.disabled = true;
+  batchProgress.max = targets.length;
+  batchProgress.value = 0;
+  batchProgressContainer.hidden = false;
+  batchTestAbortController = new AbortController();
+  const signal = batchTestAbortController.signal;
+
+  let count = 0;
+  for (const row of targets) {
+    if (signal.aborted) break;
+
+    count++;
+    batchProgress.value = count;
+    batchStatus.textContent = `Deep context probe ${count}/${targets.length}: ${row.modelId}...`;
+
+    try {
+      const r = await fetch(`/api/deep-context-probe?model=${encodeURIComponent(row.modelId)}`);
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error || "Bad status");
+
+      row.deployedContextLength = data.deployedContextLength ?? "";
+      row.deployedContextDetail = data.deployedContextDetail || "";
+      row.maxOutputTokens = data.maxOutputTokens;
+      row.maxOutputTokensSource = data.maxOutputTokensSource || "";
+      row.maxOutputTokensStatus = data.maxOutputTokensStatus || "";
+      row.maxOutputTokensSummary = data.maxOutputTokensSummary || "";
+      row.rateLimited = Boolean(data.rateLimited);
+      row.testedAt = data.testedAt || row.testedAt;
+      if (data.deepProbeOutcome) {
+        batchStatus.textContent = `Deep context probe ${count}/${targets.length}: ${row.modelId} — ${data.deepProbeOutcome}`;
+      }
+      render();
+    } catch (e) {
+      console.error(`Deep context probe failed for ${row.modelId}:`, e);
+    }
+  }
+
+  isDeepCtxTesting = false;
+  probeDeployedBtn.textContent = "Probe Deployed Ctx";
+  probeDeployedBtn.style.backgroundColor = "";
+  testDisplayedBtn.disabled = !state.apiKeyConfigured;
+  testCapsBtn.disabled = !state.apiKeyConfigured;
   batchProgressContainer.hidden = true;
   render();
 }
@@ -955,7 +1062,11 @@ function renderTableBody(rows) {
         columnKey === "maxOutputTokens"
       ) {
         td.textContent = value === null || value === undefined ? "" : formatTokensToK(value);
-        if (columnKey === "maxOutputTokens" || columnKey === "deployedContextLength") {
+        if (columnKey === "deployedContextLength") {
+          td.title = row.deployedContextDetail
+            ? `Detail: ${row.deployedContextDetail}`
+            : buildMaxOutputTitle(row);
+        } else if (columnKey === "maxOutputTokens") {
           td.title = buildMaxOutputTitle(row);
         }
       } else if (columnKey === "toolSupport") {
@@ -964,6 +1075,14 @@ function renderTableBody(rows) {
       } else if (Object.prototype.hasOwnProperty.call(CAPS_COLUMN_DETAIL_KEYS, columnKey)) {
         td.textContent = value === true ? "true" : value === false ? "false" : "";
         td.title = buildCapsTitle(row, columnKey);
+      } else if (columnKey === "reasoningExposure") {
+        td.textContent = value === null || value === undefined ? "" : String(value);
+        td.title =
+          "Observed in the DEFAULT availability response. \"none\" does not mean the model cannot reason — " +
+          "thinking may be off by default or require a toggle. See the Reasoning Probe column (Test Capabilities).";
+      } else if (columnKey === "reasoningSupport") {
+        td.textContent = value === null || value === undefined ? "" : String(value);
+        td.title = row.reasoningSupportDetail ? `Detail: ${row.reasoningSupportDetail}` : "";
       } else {
         td.textContent = value === null || value === undefined ? "" : String(value);
       }
@@ -1022,10 +1141,13 @@ function stopBatchTestingUi() {
 
   isBatchTesting = false;
   isCapsBatchTesting = false;
+  isDeepCtxTesting = false;
   testDisplayedBtn.textContent = "Test Displayed Models";
   testDisplayedBtn.style.backgroundColor = "";
   testCapsBtn.textContent = "Test Capabilities";
   testCapsBtn.style.backgroundColor = "";
+  probeDeployedBtn.textContent = "Probe Deployed Ctx";
+  probeDeployedBtn.style.backgroundColor = "";
   batchProgressContainer.hidden = true;
 }
 
@@ -1098,7 +1220,10 @@ async function loadData(forceRefresh = false) {
       row.availabilityStatus = row.availabilityStatus || "";
       row.availabilitySummary = row.availabilitySummary || "";
       row.reasoningExposure = row.reasoningExposure || "";
+      row.reasoningSupport = row.reasoningSupport ?? "";
+      row.reasoningSupportDetail = row.reasoningSupportDetail || "";
       row.deployedContextLength = row.deployedContextLength ?? "";
+      row.deployedContextDetail = row.deployedContextDetail || "";
       row.maxOutputTokensSource = row.maxOutputTokensSource || "";
       row.maxOutputTokensStatus = row.maxOutputTokensStatus || "";
       row.maxOutputTokensSummary = row.maxOutputTokensSummary || "";
@@ -1253,6 +1378,11 @@ testDisplayedBtn.addEventListener("click", (e) => {
 testCapsBtn.addEventListener("click", (e) => {
   // If user holds Shift while clicking, force re-probe capabilities
   runCapsBatchTest(e.shiftKey);
+});
+
+probeDeployedBtn.addEventListener("click", (e) => {
+  // If user holds Shift while clicking, also retry rows marked Untestable
+  runDeepCtxBatch(e.shiftKey);
 });
 
 usageCloseBtn.addEventListener("click", () => {
