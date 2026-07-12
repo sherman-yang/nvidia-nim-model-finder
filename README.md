@@ -63,8 +63,8 @@ search filter.
 | Shift + Click on Test Displayed Models | Forces a re-test of every displayed row (capability results are preserved). |
 | Test Capabilities | Batch-runs the capability probes (reasoning support, structured output, `tool_choice: "required"`, parallel tool calls, vision) for displayed rows whose capabilities are untested. Requires `NVIDIA_API_KEY`. |
 | Shift + Click on Test Capabilities | Forces capability re-probing of every displayed row. |
-| Probe Deployed Ctx | Bisects the deployed context window for displayed rows that completed a base test but whose `Context (Deployed)` is still blank. Silent-clamp models are marked `Untestable`. Requires `NVIDIA_API_KEY`. |
-| Shift + Click on Probe Deployed Ctx | Also retries rows previously marked `Untestable`. |
+| Probe Deployed Ctx | Finds the deployed context window for displayed rows that completed a base test but whose `Context (Deployed)` is still blank — bisecting the `max_tokens` boundary, or probing from the input side when the server clamps silently. Requires `NVIDIA_API_KEY`. |
+| Shift + Click on Probe Deployed Ctx | Also retries rows previously marked `Untestable` or `≥N`. |
 | Force Refresh Data | Clears probe cache, reloads `/v1/models`, re-pulls model cards, rebuilds `model_specs.json`, and reloads table data. |
 
 ## Data Sources
@@ -147,14 +147,25 @@ cards stating 1M tokens while the deployment rejects above ~200K).
 
 A separate `Probe Deployed Ctx` button (`GET /api/deep-context-probe`) targets
 tested rows whose `Context (Deployed)` stayed blank. It re-sends the oversized
-`max_tokens` request once: HTTP 200 means the server clamps silently — no
-rejection boundary exists, so the row is marked `Untestable`; a parseable 400
-fills the value directly; an unparseable 400 proves a boundary exists, which
-the probe then bisects (up to `DEEP_CONTEXT_PROBE_MAX_ATTEMPTS`, default 36,
-paced requests). After convergence one padded-prompt request decides the
-boundary's meaning: if it shifts with prompt size it is (context − input) and
-`Context (Deployed)` = boundary + usage-reported prompt tokens; if it does not
-shift it is an independent completion cap and fills `Max Output` instead.
+`max_tokens` request once: a parseable 400 fills the value directly; an
+unparseable 400 proves a boundary exists, which the probe then bisects (up to
+`DEEP_CONTEXT_PROBE_MAX_ATTEMPTS`, default 36, paced requests). After
+convergence one padded-prompt request decides the boundary's meaning: if it
+shifts with prompt size it is (context − input) and `Context (Deployed)` =
+boundary + usage-reported prompt tokens; if it does not shift it is an
+independent completion cap and fills `Max Output` instead.
+
+HTTP 200 means the server clamps `max_tokens` silently, so the probe switches
+to the **input side**: it sends a real filler prompt sized ~15% above the
+card-stated context (capped by `DEEP_CONTEXT_INPUT_MAX_TOKENS`, default 1.2M
+tokens ≈ a few MB of upload). An over-length input is rejected during request
+validation — before any prefill runs — so the request costs no tokens and the
+error text names the deployed limit (this is how card-says-1M models that
+really run ~200K get their true value). HTTP 413 halves the payload and
+retries; if the deployment unexpectedly accepts the largest payload, the cell
+shows a verified `≥N` lower bound. `Untestable` remains only for endpoints
+where the input side is unusable too (unparseable rejection, or 413 below the
+card size).
 
 ## Rate Limiting
 
@@ -178,9 +189,13 @@ token-bucket behavior; model probe calls must stay strictly below NVIDIA's
 | `OUTPUT_LIMIT_INITIAL_TIMEOUT_MS` | `30000` | First deployed-limits probe timeout |
 | `OUTPUT_LIMIT_FALLBACK_TIMEOUT_MS` | `120000` | Fallback deployed-limits probe timeout |
 | `DEEP_CONTEXT_PROBE_MAX_ATTEMPTS` | `36` | Request cap per model for the bisection probe |
+| `DEEP_CONTEXT_INPUT_MAX_TOKENS` | `1200000` | Payload cap (in tokens) for the input-side deployed-context probe |
 
 Rows that hit rate limits stay retryable instead of being cached as normal
-failures.
+failures, and every batch run finishes with deferred 429 retry rounds: rows
+that came back rate-limited are re-tested after growing cool-down waits (60s,
+120s, 240s, 480s — up to 4 rounds), so transient throttling clears itself
+without manual re-testing.
 
 ## Configuration
 
@@ -209,6 +224,7 @@ load `.env` files.
 | `CAPS_PROBE_MAX_TOKENS` | `2048` | Token budget for capability probes |
 | `CAPS_PROBE_TIMEOUT_MS` | `60000` | Idle timeout for capability probes |
 | `DEEP_CONTEXT_PROBE_MAX_ATTEMPTS` | `36` | Request cap per model for the deployed-context bisection |
+| `DEEP_CONTEXT_INPUT_MAX_TOKENS` | `1200000` | Payload cap (tokens) for the input-side deployed-context probe |
 | `POPULATE_CONCURRENCY` | `6` | Concurrent model-card fetches |
 | `POPULATE_TIMEOUT_MS` | `20000` | Per model-card request timeout |
 | `NGC_BASE` | `https://api.ngc.nvidia.com/v2` | NGC catalog API base |
@@ -241,11 +257,11 @@ npm run populate-specs  # rebuild model_specs.json from NVIDIA model cards
   the deployed context window is only discoverable by parsing the endpoint's
   own validation errors, and capabilities only by probing.
 - Models that silently clamp an oversized `max_tokens` (HTTP 200 instead of a
-  validation error) expose no deployed context value; for those rows
-  `Context (Deployed)` stays blank (`Untestable` after a `Probe Deployed Ctx`
-  run) and `Max Output` shows `Context-bound`. No boundary exists to bisect —
-  discovering their real limit would require uploading megabyte-scale prompts,
-  which the app deliberately does not do.
+  validation error) expose nothing on the output side; for those rows the
+  regular limits probe leaves `Context (Deployed)` blank and `Max Output`
+  shows `Context-bound`. `Probe Deployed Ctx` resolves them from the input
+  side; only endpoints whose gateway also rejects large payloads (413) or
+  emits unparseable input errors stay `Untestable`.
 - Large batch tests can take time because model probe calls are paced to stay
   below NVIDIA's free-tier request limit.
 

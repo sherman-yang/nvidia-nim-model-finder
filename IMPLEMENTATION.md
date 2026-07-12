@@ -160,8 +160,8 @@ values return immediately without probing. The flow
 (`probeDeployedContextBinary`):
 
 1. Re-send the oversized `max_tokens` request once:
-   - HTTP `200` → the server clamps silently; no rejection boundary exists, so
-     the row is marked `Untestable` (a terminal display value).
+   - HTTP `200` → the server clamps `max_tokens` silently; no output-side
+     boundary exists, so switch to the input-side phase (below).
    - parseable `400` → the error discloses the limit; done in one request.
    - unparseable `400` → a rejection boundary exists; bisect `max_tokens`
      over `(0, OUTPUT_LIMIT_MAX_TOKENS)` to the largest accepted value.
@@ -180,6 +180,20 @@ values return immediately without probing. The flow
    - Accepted → the boundary is an independent completion cap:
      `maxOutputTokens` gets the numeric cap (status `output_cap`) and
      `Context (Deployed)` is marked `Untestable`.
+4. Input-side phase (silent-clamp backends): build a filler prompt targeting
+   ~115% of the card-stated context (`" ok"` ≈ 1 token per repeat; capped by
+   `DEEP_CONTEXT_INPUT_MAX_TOKENS`, default 1.2M tokens, when the card value
+   is missing or huge) and send it with a small `max_tokens`. An over-length
+   input is rejected during request validation — before prefill — so the
+   request costs no tokens and the error is parsed with the same
+   deployed-context patterns (outcome `deployed_context_input`). HTTP `413`
+   halves the payload up to twice; halving below the card size ends in
+   `Untestable` (the gateway cannot carry a payload big enough to exceed the
+   limit). An accepted payload means the deployment truly holds more than we
+   sent: outcome `input_bound`, displayed as a verified `≥N` lower bound.
+   Unparseable input rejections end in `Untestable` with the raw error kept
+   in the detail. Model-unavailable / auth / 5xx / 429 outcomes abort and
+   stay retryable, as in the bisection.
 
 Every request goes through `postProbeRequest` (global rate limiter). The whole
 run is capped by `DEEP_CONTEXT_PROBE_MAX_ATTEMPTS` (`36` by default; full
@@ -268,14 +282,15 @@ The frontend:
 - `Shift + Click` forces re-testing of every displayed row. Base re-tests clear the cache with `scope: "base"`, which preserves stored capability results.
 - The batch runner does not insert any artificial delay between models — pacing is handled by the backend's global model-probe rate limiter (`PROBE_RATE_LIMIT_RPM`, default 39 RPM, with at least a 1550 ms minimum gap between any two outgoing `/v1/chat/completions` probe requests).
 - The limiter is intentionally fixed-spacing. Do not replace it with token-bucket behavior; staying strictly below 40 RPM is required.
-- If a row's limits probe ends in a retryable state after a run, or the row is marked `Rate Limited`, it is retried once back-to-back. The rate limiter ensures the retry's first probe also waits its turn.
+- If a row's limits probe ends in a retryable non-429 state after a run, it is retried once back-to-back. The rate limiter ensures the retry's first probe also waits its turn.
+- Rows that finish rate-limited are collected and re-tested in deferred 429 retry rounds shared by all three batch buttons (`runRateLimitRetryRounds`): up to 4 rounds, waiting 60s/120s/240s/480s before each, with a countdown in the status bar; `Stop` aborts. Rows still limited after the last round keep their retryable `Rate Limited` state.
 
 ### Deep Context Probe Batch
 
 - `Probe Deployed Ctx` runs `/api/deep-context-probe` serially for displayed
   rows that completed a base test (`liveTest` shows a latency) and whose
   `deployedContextLength` is blank. Numeric values are never re-probed.
-- `Shift + Click` also retries rows previously marked `Untestable`.
+- `Shift + Click` also retries rows previously marked `Untestable` or holding a `≥N` lower bound.
 - Only one batch (base, capability, or deep) runs at a time; all share the
   progress bar and the same backend rate limiter.
 
@@ -346,6 +361,7 @@ Supported environment variables:
 - `CAPS_PROBE_MAX_TOKENS`
 - `CAPS_PROBE_TIMEOUT_MS`
 - `DEEP_CONTEXT_PROBE_MAX_ATTEMPTS`
+- `DEEP_CONTEXT_INPUT_MAX_TOKENS`
 - `PROBE_MAX_429_RETRIES`
 - `PROBE_429_BACKOFF_MS`
 - `POPULATE_CONCURRENCY`

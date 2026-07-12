@@ -94,6 +94,41 @@ function isRateLimitedRow(row) {
   );
 }
 
+// 429s are transient and every probe is idempotent, so batch runs retry
+// rate-limited rows in deferred rounds with growing cool-down waits instead
+// of leaving them behind for a manual re-test.
+const RATE_LIMIT_RETRY_ROUNDS = 4;
+const RATE_LIMIT_RETRY_BASE_WAIT_MS = 60000; // 60s, doubling per round
+
+async function waitForRetryWindow(waitMs, signal, label) {
+  const end = Date.now() + waitMs;
+  while (Date.now() < end) {
+    if (signal.aborted) return false;
+    batchStatus.textContent = `${label} — next 429 retry round in ${Math.ceil((end - Date.now()) / 1000)}s (click Stop to cancel)`;
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  return !signal.aborted;
+}
+
+async function runRateLimitRetryRounds(initialRows, signal, label, retryRow) {
+  let deferred = initialRows.filter(Boolean);
+  for (let round = 1; round <= RATE_LIMIT_RETRY_ROUNDS && deferred.length > 0; round += 1) {
+    const waitMs = RATE_LIMIT_RETRY_BASE_WAIT_MS * 2 ** (round - 1);
+    const waitLabel = `${label}: ${deferred.length} rate-limited row(s), round ${round}/${RATE_LIMIT_RETRY_ROUNDS}`;
+    if (!(await waitForRetryWindow(waitMs, signal, waitLabel))) {
+      return;
+    }
+    const stillLimited = [];
+    for (const row of deferred) {
+      if (signal.aborted) return;
+      batchStatus.textContent = `${label} 429 retry ${round}/${RATE_LIMIT_RETRY_ROUNDS}: ${row.modelId}...`;
+      await retryRow(row);
+      if (isRateLimitedRow(row)) stillLimited.push(row);
+    }
+    deferred = stillLimited;
+  }
+}
+
 function getLiveTestLabel(data) {
   if (data.rateLimited && !data.isAvailable) return "Rate Limited";
   if (data.availabilityStatus === "timeout") return "Timeout";
@@ -724,6 +759,7 @@ async function runBatchTest(force = false) {
   render();
 
   let count = 0;
+  const rateLimitedRows = [];
   for (const row of visibleRows) {
     if (signal.aborted) break;
 
@@ -743,11 +779,11 @@ async function runBatchTest(force = false) {
 
     await runLiveTest(row, btn);
 
-    // Retry once if we hit the rate-limited path or if the limits probe ended
-    // in a retryable state. No artificial wait — the backend's global probe
-    // rate limiter (PROBE_RATE_LIMIT_RPM, defaults below NVIDIA's 40 RPM cap)
-    // automatically paces every outgoing request.
-    const needsRetry = !hasCompleteProbeLimits(row) || isRateLimitedRow(row);
+    // Immediate single retry only for non-429 retryable states — a fresh 429
+    // window won't have passed yet, so rate-limited rows go to the deferred
+    // retry rounds below instead. No artificial wait here — the backend's
+    // global probe rate limiter automatically paces every outgoing request.
+    const needsRetry = !hasCompleteProbeLimits(row) && !isRateLimitedRow(row);
 
     if (needsRetry && !signal.aborted) {
       batchStatus.textContent = `⟳ Retrying ${count}/${visibleRows.length}: ${row.modelId}...`;
@@ -759,7 +795,16 @@ async function runBatchTest(force = false) {
       }
       await runLiveTest(row, retryBtn, true);
     }
+
+    if (isRateLimitedRow(row)) {
+      rateLimitedRows.push(row);
+    }
   }
+
+  await runRateLimitRetryRounds(rateLimitedRows, signal, "Batch testing", async (row) => {
+    const retryBtn = document.querySelector(`tr[data-model-id="${row.modelId}"] .live-test-btn`);
+    await runLiveTest(row, retryBtn, true);
+  });
 
   isBatchTesting = false;
   testDisplayedBtn.textContent = "Test Displayed Models";
@@ -768,6 +813,49 @@ async function runBatchTest(force = false) {
   probeDeployedBtn.disabled = !state.apiKeyConfigured;
   batchProgressContainer.hidden = true;
   render(); // restore normal status text
+}
+
+// One capability-probe request for one row; used by the caps batch loop and
+// its deferred 429 retry rounds.
+async function capsTestRow(row) {
+  try {
+    const r = await fetch(`/api/test-model?model=${encodeURIComponent(row.modelId)}&caps=1`);
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || "Bad status");
+
+    row.liveTest = getLiveTestLabel(data);
+    row.latencyMs = data.latencyMs;
+    row.contextLength = data.contextLength;
+    row.deployedContextLength = data.deployedContextLength ?? "";
+    row.deployedContextDetail = data.deployedContextDetail || "";
+    row.maxOutputTokens = data.maxOutputTokens;
+    row.toolSupport = data.toolSupportChecked ? Boolean(data.toolSupport) : "";
+    row.toolSupportChecked = Boolean(data.toolSupportChecked);
+    row.toolSupportReason = data.toolSupportReason || "";
+    row.toolSupportSummary = data.toolSupportSummary || "";
+    row.availabilityStatus = data.availabilityStatus || "";
+    row.availabilitySummary = data.availabilitySummary || "";
+    row.reasoningExposure = data.reasoningExposure || "";
+    row.reasoningSupport = data.reasoningSupport ?? "";
+    row.reasoningSupportDetail = data.reasoningSupportDetail || "";
+    row.maxOutputTokensSource = data.maxOutputTokensSource || "";
+    row.maxOutputTokensStatus = data.maxOutputTokensStatus || "";
+    row.maxOutputTokensSummary = data.maxOutputTokensSummary || "";
+    row.structuredOutput = data.structuredOutput ?? "";
+    row.structuredOutputDetail = data.structuredOutputDetail || "";
+    row.parallelToolCalls = data.parallelToolCalls ?? "";
+    row.parallelToolCallsDetail = data.parallelToolCallsDetail || "";
+    row.toolChoiceRequired = data.toolChoiceRequired ?? "";
+    row.toolChoiceRequiredDetail = data.toolChoiceRequiredDetail || "";
+    row.visionSupport = data.visionSupport ?? "";
+    row.visionSupportDetail = data.visionSupportDetail || "";
+    row.capsChecked = Boolean(data.capsChecked);
+    row.rateLimited = Boolean(data.rateLimited);
+    row.testedAt = data.testedAt || "";
+    render();
+  } catch (e) {
+    console.error(`Capability test failed for ${row.modelId}:`, e);
+  }
 }
 
 // Batch capability probing for the displayed rows. Serial like the base
@@ -829,6 +917,7 @@ async function runCapsBatchTest(force = false) {
   }
 
   let count = 0;
+  const rateLimitedRows = [];
   for (const row of visibleRows) {
     if (signal.aborted) break;
 
@@ -846,45 +935,14 @@ async function runCapsBatchTest(force = false) {
 
     batchStatus.textContent = `Capability testing ${force ? "(Forced) " : ""}${count}/${visibleRows.length}: ${row.modelId}...`;
 
-    try {
-      const r = await fetch(`/api/test-model?model=${encodeURIComponent(row.modelId)}&caps=1`);
-      const data = await r.json();
-      if (!r.ok) throw new Error(data.error || "Bad status");
+    await capsTestRow(row);
 
-      row.liveTest = getLiveTestLabel(data);
-      row.latencyMs = data.latencyMs;
-      row.contextLength = data.contextLength;
-      row.deployedContextLength = data.deployedContextLength ?? "";
-      row.deployedContextDetail = data.deployedContextDetail || "";
-      row.maxOutputTokens = data.maxOutputTokens;
-      row.toolSupport = data.toolSupportChecked ? Boolean(data.toolSupport) : "";
-      row.toolSupportChecked = Boolean(data.toolSupportChecked);
-      row.toolSupportReason = data.toolSupportReason || "";
-      row.toolSupportSummary = data.toolSupportSummary || "";
-      row.availabilityStatus = data.availabilityStatus || "";
-      row.availabilitySummary = data.availabilitySummary || "";
-      row.reasoningExposure = data.reasoningExposure || "";
-      row.reasoningSupport = data.reasoningSupport ?? "";
-      row.reasoningSupportDetail = data.reasoningSupportDetail || "";
-      row.maxOutputTokensSource = data.maxOutputTokensSource || "";
-      row.maxOutputTokensStatus = data.maxOutputTokensStatus || "";
-      row.maxOutputTokensSummary = data.maxOutputTokensSummary || "";
-      row.structuredOutput = data.structuredOutput ?? "";
-      row.structuredOutputDetail = data.structuredOutputDetail || "";
-      row.parallelToolCalls = data.parallelToolCalls ?? "";
-      row.parallelToolCallsDetail = data.parallelToolCallsDetail || "";
-      row.toolChoiceRequired = data.toolChoiceRequired ?? "";
-      row.toolChoiceRequiredDetail = data.toolChoiceRequiredDetail || "";
-      row.visionSupport = data.visionSupport ?? "";
-      row.visionSupportDetail = data.visionSupportDetail || "";
-      row.capsChecked = Boolean(data.capsChecked);
-      row.rateLimited = Boolean(data.rateLimited);
-      row.testedAt = data.testedAt || "";
-      render();
-    } catch (e) {
-      console.error(`Capability test failed for ${row.modelId}:`, e);
+    if (isRateLimitedRow(row)) {
+      rateLimitedRows.push(row);
     }
   }
+
+  await runRateLimitRetryRounds(rateLimitedRows, signal, "Capability testing", capsTestRow);
 
   isCapsBatchTesting = false;
   testCapsBtn.textContent = "Test Capabilities";
@@ -895,10 +953,35 @@ async function runCapsBatchTest(force = false) {
   render();
 }
 
+// One deep-context-probe request for one row; used by the deep batch loop
+// and its deferred 429 retry rounds.
+async function deepProbeRow(row, statusPrefix) {
+  try {
+    const r = await fetch(`/api/deep-context-probe?model=${encodeURIComponent(row.modelId)}`);
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || "Bad status");
+
+    row.deployedContextLength = data.deployedContextLength ?? "";
+    row.deployedContextDetail = data.deployedContextDetail || "";
+    row.maxOutputTokens = data.maxOutputTokens;
+    row.maxOutputTokensSource = data.maxOutputTokensSource || "";
+    row.maxOutputTokensStatus = data.maxOutputTokensStatus || "";
+    row.maxOutputTokensSummary = data.maxOutputTokensSummary || "";
+    row.rateLimited = Boolean(data.rateLimited);
+    row.testedAt = data.testedAt || row.testedAt;
+    if (statusPrefix && data.deepProbeOutcome) {
+      batchStatus.textContent = `${statusPrefix}: ${row.modelId} — ${data.deepProbeOutcome}`;
+    }
+    render();
+  } catch (e) {
+    console.error(`Deep context probe failed for ${row.modelId}:`, e);
+  }
+}
+
 // Deep context probe batch: only rows that already completed a successful
 // base test but whose Context (Deployed) is still blank. The backend bisects
-// the max_tokens acceptance boundary; silent-clamp models come back as
-// "Untestable". Serial like the other batches — pacing comes from the
+// the max_tokens acceptance boundary, falling back to an input-side probe for
+// silent-clamp models. Serial like the other batches — pacing comes from the
 // backend's global probe rate limiter.
 async function runDeepCtxBatch(force = false) {
   if (isDeepCtxTesting) {
@@ -940,6 +1023,7 @@ async function runDeepCtxBatch(force = false) {
   const signal = batchTestAbortController.signal;
 
   let count = 0;
+  const rateLimitedRows = [];
   for (const row of targets) {
     if (signal.aborted) break;
 
@@ -947,27 +1031,16 @@ async function runDeepCtxBatch(force = false) {
     batchProgress.value = count;
     batchStatus.textContent = `Deep context probe ${count}/${targets.length}: ${row.modelId}...`;
 
-    try {
-      const r = await fetch(`/api/deep-context-probe?model=${encodeURIComponent(row.modelId)}`);
-      const data = await r.json();
-      if (!r.ok) throw new Error(data.error || "Bad status");
+    await deepProbeRow(row, `Deep context probe ${count}/${targets.length}`);
 
-      row.deployedContextLength = data.deployedContextLength ?? "";
-      row.deployedContextDetail = data.deployedContextDetail || "";
-      row.maxOutputTokens = data.maxOutputTokens;
-      row.maxOutputTokensSource = data.maxOutputTokensSource || "";
-      row.maxOutputTokensStatus = data.maxOutputTokensStatus || "";
-      row.maxOutputTokensSummary = data.maxOutputTokensSummary || "";
-      row.rateLimited = Boolean(data.rateLimited);
-      row.testedAt = data.testedAt || row.testedAt;
-      if (data.deepProbeOutcome) {
-        batchStatus.textContent = `Deep context probe ${count}/${targets.length}: ${row.modelId} — ${data.deepProbeOutcome}`;
-      }
-      render();
-    } catch (e) {
-      console.error(`Deep context probe failed for ${row.modelId}:`, e);
+    if (isRateLimitedRow(row)) {
+      rateLimitedRows.push(row);
     }
   }
+
+  await runRateLimitRetryRounds(rateLimitedRows, signal, "Deep context probe", (row) =>
+    deepProbeRow(row, "Deep context probe (429 retry)")
+  );
 
   isDeepCtxTesting = false;
   probeDeployedBtn.textContent = "Probe Deployed Ctx";

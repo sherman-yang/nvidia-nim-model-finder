@@ -102,13 +102,17 @@ Provide a local dashboard for inspecting the free model catalog on `build.nvidia
   `none_observed`.
 - A dedicated deep-context action (`Probe Deployed Ctx`) must bisect the
   `max_tokens` acceptance boundary only for rows that completed a base test
-  with a blank deployed context. A silently-clamping backend (oversized
-  request accepted with HTTP 200) must be marked `Untestable` rather than
-  guessed. A discovered boundary must be attributed via a padded-prompt check:
-  boundary shifts with prompt size → context window; boundary unchanged →
-  independent completion cap recorded in `Max Output`. The run must be capped
-  (`DEEP_CONTEXT_PROBE_MAX_ATTEMPTS`), abort on model-unavailable/auth errors,
-  and never overwrite established values on inconclusive outcomes.
+  with a blank deployed context. A discovered boundary must be attributed via
+  a padded-prompt check: boundary shifts with prompt size → context window;
+  boundary unchanged → independent completion cap recorded in `Max Output`.
+  For a silently-clamping backend (oversized request accepted with HTTP 200)
+  the probe must switch to the input side: upload a filler prompt exceeding
+  the card-stated context (capped by `DEEP_CONTEXT_INPUT_MAX_TOKENS`) and
+  parse the validation rejection; an accepted payload must be reported as a
+  verified `≥N` lower bound, never as an exact value. `Untestable` is
+  reserved for endpoints where the input side fails too. The run must be
+  capped (`DEEP_CONTEXT_PROBE_MAX_ATTEMPTS`), abort on model-unavailable/auth
+  errors, and never overwrite established values on inconclusive outcomes.
 - Probe cache entries must carry a schema/config version and stale entries must
   not be merged into current model rows.
 - Batch testing must support:
@@ -118,7 +122,8 @@ Provide a local dashboard for inspecting the free model catalog on `build.nvidia
   - preserving capability results across base re-tests (`scope: "base"` cache resets)
   - no artificial delay between models — pacing must come from a single global fixed-spacing rate limiter at `PROBE_RATE_LIMIT_RPM` (default 39 RPM, minimum 1550 ms), enforced before every outgoing `/v1/chat/completions` model-probe call so model invocations stay strictly below NVIDIA's 40 RPM cap
   - fixed minimum spacing only; do not implement token-bucket request pacing for this project
-  - a single retry when the limits probe ends in a retryable state or the model comes back rate-limited
+  - a single immediate retry when the limits probe ends in a retryable non-429 state
+  - deferred 429 retry rounds shared by every batch action: rate-limited rows are re-tested after growing cool-down waits (60s base, doubling, up to 4 rounds) instead of being left behind; the countdown must be visible and cancellable, and rows still limited after the last round must stay retryable
 
 ### Filters
 

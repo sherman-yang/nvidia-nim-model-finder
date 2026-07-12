@@ -118,6 +118,14 @@ const DEEP_CONTEXT_PROBE_MAX_ATTEMPTS = Math.max(
 // ~1200-token filler used to test whether the discovered boundary shifts with
 // prompt size (context-coupled) or stays put (independent completion cap).
 const DEEP_CONTEXT_PAD_PROMPT = `Hi${" ok".repeat(1200)}`;
+// Input-side phase for silent-clamp backends: an input that EXCEEDS the
+// deployed context is rejected during request validation — before prefill —
+// so the only cost is the upload itself, and the error text discloses the
+// limit. This caps the filler size (~3 bytes ≈ 1 token per " ok" repeat).
+const DEEP_CONTEXT_INPUT_MAX_TOKENS = Math.max(
+  4096,
+  Number(process.env.DEEP_CONTEXT_INPUT_MAX_TOKENS || 1200000)
+);
 
 // Capability probes (structured output, forced/parallel tool calls, vision).
 // One request each, all paced by the same global probe rate limiter.
@@ -1860,18 +1868,21 @@ async function probeDeployedLimits(url, headers, modelId) {
   };
 }
 
-// ---------- Deep context probe (bisection) ----------
+// ---------- Deep context probe (bisection + input side) ----------
 // For rows whose deployed context stayed blank after the regular limits probe.
 // Step 1 re-sends the oversized max_tokens request:
-//   - HTTP 200  → the server clamps silently; no rejection boundary exists, so
-//                 the value is reported as untestable.
+//   - HTTP 200  → the server clamps max_tokens silently; no output-side
+//                 boundary exists, so switch to the INPUT side: send a real
+//                 prompt larger than the card-stated context. An overlong
+//                 input is rejected during validation (no prefill runs) and
+//                 the error text discloses the deployed limit.
 //   - parseable 400 → the error discloses the limit directly; done.
 //   - unparseable 400 → a rejection boundary exists; bisect max_tokens to it.
-// After convergence, one probe with a ~1200-token padded prompt decides the
-// boundary's meaning: if it shifts with prompt size it is (context − input),
-// so deployed context = boundary + prompt tokens; if it does not shift it is
-// an independent completion cap and fills Max Output instead.
-async function probeDeployedContextBinary(url, headers, modelId) {
+// After bisection convergence, one probe with a ~1200-token padded prompt
+// decides the boundary's meaning: if it shifts with prompt size it is
+// (context − input), so deployed context = boundary + prompt tokens; if it
+// does not shift it is an independent completion cap and fills Max Output.
+async function probeDeployedContextBinary(url, headers, modelId, cardContextLength) {
   let attemptsUsed = 0;
   let includeUsage = true;
   let promptTokens = null;
@@ -1942,17 +1953,116 @@ async function probeDeployedContextBinary(url, headers, modelId) {
     }
   };
 
+  // Input-side phase for silent-clamp backends. Sends a filler prompt sized
+  // above the card-stated context (×1.15 absorbs card imprecision and
+  // tokenizer drift; " ok" ≈ 1 token per repeat) so validation must reject it
+  // and name the real limit. 413s halve the payload; an accepted probe means
+  // the deployment actually holds more than we sent — report a lower bound
+  // rather than guessing.
+  const probeInputSide = async (clampNote) => {
+    let targetTokens =
+      typeof cardContextLength === "number" && cardContextLength > 0
+        ? Math.min(DEEP_CONTEXT_INPUT_MAX_TOKENS, Math.round(cardContextLength * 1.15))
+        : DEEP_CONTEXT_INPUT_MAX_TOKENS;
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (attemptsUsed >= DEEP_CONTEXT_PROBE_MAX_ATTEMPTS) {
+        return { outcome: "attempt_cap", detail: `${clampNote} attempt cap reached before the input-side probe finished`, attemptsUsed };
+      }
+      attemptsUsed += 1;
+
+      let probe;
+      try {
+        probe = await postProbeRequest(
+          url,
+          headers,
+          {
+            model: modelId,
+            messages: [{ role: "user", content: `Reply with exactly: OK${" ok".repeat(targetTokens)}` }],
+            max_tokens: 16
+          },
+          {
+            modelId,
+            purpose: `Deep context probe (input side, ~${targetTokens} tokens)`,
+            timeoutMs: OUTPUT_LIMIT_FALLBACK_TIMEOUT_MS
+          }
+        );
+      } catch (error) {
+        return {
+          outcome: /timed out/i.test(error.message) ? "timeout" : "request_error",
+          detail: `${clampNote} input-side probe: ${summarizeErrorText(error.message)}`,
+          attemptsUsed
+        };
+      }
+
+      if (probe.rateLimited) {
+        return { outcome: "rate_limited", detail: `${clampNote} input-side probe: HTTP 429`, attemptsUsed };
+      }
+
+      if (probe.response.ok) {
+        // The deployment swallowed an input we expected to exceed its limit —
+        // everything we know is a verified lower bound.
+        return {
+          outcome: "input_bound",
+          boundTokens: targetTokens,
+          detail: `${clampNote} the deployment ACCEPTED a ~${targetTokens}-token input (payload cap ${DEEP_CONTEXT_INPUT_MAX_TOKENS}) — deployed context ≥ that; exact value unknown`,
+          attemptsUsed
+        };
+      }
+
+      const errorText = getErrorText(probe.body, probe.bodyText);
+      if (probe.response.status === 413 || /payload too large|request entity too large|body.*too large/i.test(errorText)) {
+        targetTokens = Math.floor(targetTokens / 2);
+        if (typeof cardContextLength === "number" && targetTokens <= cardContextLength) {
+          return {
+            outcome: "untestable",
+            detail: `${clampNote} the gateway rejects payloads big enough to exceed the card-stated context (HTTP 413 down to ~${targetTokens * 2} tokens)`,
+            attemptsUsed
+          };
+        }
+        continue;
+      }
+      if (probe.response.status >= 500) {
+        return { outcome: "backend_error", detail: `${clampNote} input-side probe: HTTP ${probe.response.status} ${summarizeErrorText(errorText, 120)}`, attemptsUsed };
+      }
+      const availabilityClass = classifyAvailabilityError(probe.response.status, errorText);
+      if (availabilityClass === "auth_error") {
+        return { outcome: "auth_error", detail: summarizeErrorText(errorText), attemptsUsed };
+      }
+
+      const parsed = extractFirstMatchingNumber(errorText, DEPLOYED_CONTEXT_PATTERNS);
+      if (parsed) {
+        return {
+          outcome: "deployed_context_input",
+          deployedContextLength: parsed,
+          detail: `${clampNote} an over-length input (~${targetTokens} tokens) was rejected at validation and the error disclosed the deployed limit`,
+          attemptsUsed
+        };
+      }
+
+      return {
+        outcome: "untestable",
+        detail: `${clampNote} an over-length input was rejected but the error format is unparsed — raw: ${summarizeErrorText(errorText, 160)}`,
+        attemptsUsed
+      };
+    }
+
+    return {
+      outcome: "untestable",
+      detail: `${clampNote} payload repeatedly rejected as too large before exceeding the card-stated context`,
+      attemptsUsed
+    };
+  };
+
   // Step 1: oversized request classifies the backend.
   const first = await probeOnce(OUTPUT_LIMIT_MAX_TOKENS);
   if (first.verdict === "fatal") {
     return { outcome: first.status, detail: summarizeErrorText(first.errorText), attemptsUsed };
   }
   if (first.verdict === "accepted") {
-    return {
-      outcome: "untestable",
-      detail: `server accepted max_tokens=${OUTPUT_LIMIT_MAX_TOKENS} (silent clamp) — no rejection boundary exists to bisect`,
-      attemptsUsed
-    };
+    return probeInputSide(
+      `server accepted max_tokens=${OUTPUT_LIMIT_MAX_TOKENS} (silent clamp), so the limit was probed from the input side —`
+    );
   }
   if (first.parsedContext) {
     return {
@@ -3184,7 +3294,13 @@ app.get("/api/deep-context-probe", async (req, res) => {
   const headers = getRequestHeaders();
 
   try {
-    const probeResult = await probeDeployedContextBinary(url, headers, modelId);
+    const spec = getModelSpec(modelId) || {};
+    const probeResult = await probeDeployedContextBinary(
+      url,
+      headers,
+      modelId,
+      typeof spec.contextLength === "number" ? spec.contextLength : null
+    );
     const { probeSchemaVersion, probeConfig, ...baseFields } = previousEntry;
     const retryableOutcomes = new Set([
       "timeout",
@@ -3215,6 +3331,15 @@ app.get("/api/deep-context-probe", async (req, res) => {
     if (probeResult.outcome === "untestable") {
       merged.deployedContextLength = "Untestable";
       merged.deployedContextDetail = probeResult.detail;
+    } else if (probeResult.outcome === "input_bound") {
+      // Verified lower bound only — the deployment accepted our largest input.
+      merged.deployedContextLength = `≥${Math.round(probeResult.boundTokens / 1024)}K`;
+      merged.deployedContextDetail = probeResult.detail;
+      if (typeof merged.maxOutputTokens !== "number") {
+        merged.maxOutputTokens = "Context-bound";
+        merged.maxOutputTokensStatus = "deployed_context";
+        merged.maxOutputTokensSource = "deep_probe";
+      }
     } else if (probeResult.outcome === "output_cap") {
       // The boundary is a completion cap, not the context window.
       merged.maxOutputTokens = probeResult.maxOutputCap;

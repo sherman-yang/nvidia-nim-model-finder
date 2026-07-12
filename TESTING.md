@@ -94,11 +94,17 @@ export NVIDIA_API_KEY="your_actual_key"
 - Verify rows that are missing a complete live result are tested sequentially.
 - Verify the progress area appears and the button changes to `Stop Testing`.
 - Run with `PROBE_TRACE=1` and verify every consecutive `[probe-trace ...]` model-probe log line is at least the configured fixed spacing apart. At defaults, that means at least 1550 ms between any two `/v1/chat/completions` probe calls, keeping model invocations strictly below 40 RPM. This is the only probe rate-limit mechanism — there is no per-model delay layered on top.
-- Verify a row whose limits probe ended in a retryable state (`timeout`,
-  `backend_error`, `rate_limited`) gets retried once back-to-back (no extra
+- Verify a row whose limits probe ended in a retryable non-429 state
+  (`timeout`, `backend_error`) gets retried once back-to-back (no extra
   wait, the rate limiter handles spacing), while terminal rows (`Context-bound`,
   `parse_failed`, card-stated values) are skipped on the next batch run.
-- If NVIDIA returns `429`, verify the row shows `Rate Limited` and remains eligible for retry instead of being treated as a confirmed unsupported result.
+- If NVIDIA returns `429`, verify the row shows `Rate Limited`, is NOT retried
+  immediately, and instead enters the deferred retry rounds after the main
+  pass: the status bar counts down the wait (60s, then doubling, up to 4
+  rounds), each round re-tests only the still-limited rows, and `Stop`
+  cancels the countdown. Rows still limited after the last round keep their
+  retryable `Rate Limited` state. Verify the same deferred rounds run for
+  `Test Capabilities` and `Probe Deployed Ctx`.
 - Verify primary tool support probes use the default `128,2048` token ladder
   followed by no `max_tokens`, in variant order tools-only → forced →
   auto → legacy.
@@ -118,9 +124,13 @@ export NVIDIA_API_KEY="your_actual_key"
 - Test a few rows so they have live results, then click `Probe Deployed Ctx`.
 - Verify only rows with a latency result and a blank `Context (Deployed)` are
   probed; rows with numeric deployed values are never re-probed.
-- For a silent-clamp model (e.g. `deepseek-ai/deepseek-v4-pro`), verify the
-  cell changes to `Untestable` and the tooltip explains that no rejection
-  boundary exists.
+- For a silent-clamp model (e.g. `deepseek-ai/deepseek-v4-pro` or
+  `z-ai/glm-5.2`), verify the probe switches to the input side: it uploads an
+  over-length filler prompt and either fills the real deployed value from the
+  validation error (glm-5.2 deployments have been observed at ~202K despite a
+  1M card), shows a `≥N` lower bound if the payload was accepted, or shows
+  `Untestable` with the exact reason (413 below card size / unparseable
+  rejection) in the tooltip.
 - For a model whose rejection error is parseable, verify the value fills after
   a single request.
 - Verify a model that disappeared from the endpoint (404) aborts the probe
@@ -131,8 +141,8 @@ export NVIDIA_API_KEY="your_actual_key"
 - Hover `Context (Deployed)` after a bisection and verify the tooltip states
   the boundary, the usage-reported prompt tokens, and whether the boundary
   shifted with prompt size.
-- Hold `Shift` and click `Probe Deployed Ctx`; verify `Untestable` rows are
-  retried.
+- Hold `Shift` and click `Probe Deployed Ctx`; verify `Untestable` and `≥N`
+  rows are retried.
 - Verify a base re-test (Ping / `Test Displayed Models`) keeps a previously
   bisected `Context (Deployed)` value.
 - Verify only one batch runs at a time across all three batch buttons.

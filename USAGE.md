@@ -75,7 +75,8 @@ Click `Test Displayed Models` to batch-test the rows that are currently displaye
 - Rows that already have latency, a terminal limits result (a numeric value or `Context-bound`), and a completed tool support probe are skipped by default.
 - Hold `Shift` while clicking to force a re-test of every displayed row. Capability results are preserved across base re-tests.
 - There is no artificial delay between models. Every model-invocation probe call (`/v1/chat/completions` for availability, deployed-limits, tool-support, and capability probes) goes through a single global fixed-spacing limiter on the backend. The default is 39 RPM with a minimum 1550 ms gap, so probe calls stay strictly below NVIDIA's 40 RPM free-tier cap. Model-list and model-metadata GET calls are not paced.
-- If a test ends in a retryable limits state (timeout, backend error) or comes back rate-limited, that model is retried once immediately — the rate limiter holds the retry's first model probe call until the global spacing gate allows it.
+- If a test ends in a retryable limits state (timeout, backend error), that model is retried once immediately — the rate limiter holds the retry's first model probe call until the global spacing gate allows it.
+- Rows that come back rate-limited (`429`) are not retried immediately (the throttle window would still be open). They are collected and re-tested in deferred retry rounds after the main pass: up to 4 rounds with growing waits (60s, 120s, 240s, 480s), with a countdown in the status bar. `Stop` cancels the rounds. Rows still rate-limited after all rounds keep their `Rate Limited` state for a later run. All three batch buttons behave this way.
 - Click the button again while a batch is running to stop it.
 
 ### Test Capabilities
@@ -94,17 +95,18 @@ Rows whose capabilities were already probed are skipped; hold `Shift` while clic
 
 Click `Probe Deployed Ctx` to bisect the deployed context window for displayed rows that completed a base test but whose `Context (Deployed)` is still blank. Per model:
 
-1. One oversized `max_tokens` request classifies the backend. HTTP `200` means the server clamps silently — there is no rejection boundary to search, so the cell shows **`Untestable`** and the row is skipped next time (hold `Shift` to retry those too).
+1. One oversized `max_tokens` request classifies the backend.
 2. A `400` whose text discloses the limit fills the value in one request.
 3. An unparseable `400` proves a boundary exists; the probe bisects `max_tokens` to it (up to ~29 paced requests, roughly a minute per model at the default limiter), then one padded-prompt request decides what the boundary means: if it shifts with prompt size, it is the context window (`Context (Deployed)` = boundary + prompt tokens); if not, it is an independent completion cap and fills `Max Output` instead.
+4. HTTP `200` means the server clamps `max_tokens` silently, so the probe switches to the **input side**: it uploads a filler prompt ~15% larger than the card-stated context (a few MB for 1M-token cards, capped by `DEEP_CONTEXT_INPUT_MAX_TOKENS`). Over-length inputs are rejected during validation — before any prefill — so the request costs no tokens and the rejection names the deployed limit (this is how a card-says-1M model that really runs ~200K gets its true value). `413` responses halve the payload and retry; if the deployment accepts even the largest payload, the cell shows a verified `≥N` lower bound instead of a guess.
 
-Inconclusive runs (timeout, backend error, rate limit) change nothing and stay retryable. Hover the `Context (Deployed)` cell to read how the value was established.
+`Untestable` remains only when the input side is unusable too (unparseable input rejection, or the gateway 413s below the card size). Inconclusive runs (timeout, backend error, rate limit) change nothing and stay retryable; rate-limited rows join the batch's deferred 429 retry rounds. Hover the `Context (Deployed)` cell to read how the value was established.
 
 ## Understanding The Key Columns
 
 - `Labels`: Plain capability tags pulled from the build.nvidia.com model card (for example `MoE`, `agentic`, `coding`, `Multimodal`, `Tool Use`). Sortable and searchable through the global filter. System labels containing `:` are stripped.
 - `Context (Card)`: Comes from `model_specs.json`, populated from the publisher's model card on `build.nvidia.com`. Shows `Not Tested` when no spec entry exists for the model. Refresh via `Force Refresh Data`.
-- `Context (Deployed)`: The context window the hosted endpoint actually enforces, parsed from its validation error during the deployed-limits probe (or established by the `Probe Deployed Ctx` bisection). `Untestable` means the server clamps silently and no rejection boundary exists. When card and deployed values differ, the deployed value is what your requests are really bound by.
+- `Context (Deployed)`: The context window the hosted endpoint actually enforces, parsed from its validation errors (output-side during the base test, or via the `Probe Deployed Ctx` bisection / input-side probe). `≥N` is a verified lower bound (the deployment accepted the largest payload we send). `Untestable` means neither side yields a value. When card and deployed values differ, the deployed value is what your requests are really bound by.
 - `Max Output`: Comes from `model_specs.json` when the card states a value. Otherwise the live probe reports `Context-bound` — hosted models limit completion length by (deployed context − input tokens), with no separate completion cap. Falls back to `Unknown`, `Inactive`, or `Error` when the probe cannot classify the response. Hover this cell to inspect hidden source/status details such as `deployed_context`, `no_limit_reported`, `parse_failed`, or `timeout`.
 - `Latency (ms)`: Populated only after a successful live probe.
 - `Tool Support`:
@@ -157,7 +159,7 @@ The same refresh can also be triggered from the command line: `npm run populate-
 - `Not Tested` in `Context (Card)`: no entry exists in `model_specs.json` for this model. Run `Force Refresh Data` (or `npm run populate-specs`) to repopulate.
 - numeric `Context (Card)` value: pulled from `model_specs.json` (publisher's model card on build.nvidia.com).
 - blank `Context (Deployed)`: the model has not completed a live test yet, or the limits probe could not parse a value — run `Probe Deployed Ctx` to bisect it.
-- `Untestable` in `Context (Deployed)`: the deep probe confirmed the server accepts any `max_tokens` (silent clamp); no rejection boundary exists to measure.
+- `Untestable` in `Context (Deployed)`: the server clamps `max_tokens` silently AND the input-side probe could not extract a value either (unparseable rejection, or the gateway rejects large payloads below the card size). Hover the cell for the exact reason; `Shift + Probe Deployed Ctx` retries these rows.
 - `Rate Limited`: the backend hit NVIDIA's request cap and backed off. Retry the row later or rerun the batch after the cooldown window.
 - `Inactive`: the availability test failed for that model.
 - `Error`: the probe failed before a usable result could be determined.
