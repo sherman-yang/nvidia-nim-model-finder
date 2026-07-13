@@ -147,8 +147,11 @@ export NVIDIA_API_KEY="your_actual_key"
 - For a deep-probed value, verify the tooltip's detail includes a raw snippet
   of the server's own rejection sentence (e.g. "maximum context length is
   … tokens"), so the number's provenance is visible.
-- Hold `Shift` and click `Probe Deployed Ctx`; verify `Untestable` and `≥N`
-  rows are retried.
+- Hold `Shift` and click `Probe Deployed Ctx`; verify every displayed tested
+  row is re-probed — `Untestable`, `≥N`, and numeric values alike — while
+  rows without a successful base test stay excluded. Verify all three batch
+  buttons share these semantics: plain click tests only what is missing,
+  `Shift + Click` forces everything displayed.
 - Verify a base re-test (Ping / `Test Displayed Models`) keeps a previously
   bisected `Context (Deployed)` value.
 - Verify only one batch runs at a time across all three batch buttons.
@@ -198,6 +201,20 @@ export NVIDIA_API_KEY="your_actual_key"
 - Run `npm run populate-specs` (or `node populate_specs.js`).
 - Verify it writes to `model_specs.json` with sensible counts in stdout (`contextLength populated: K/N`).
 - Verify the running server picks up the new file without restart on the next list refresh (mtime hot-reload).
+
+### Per-Row Forced Actions (Popover)
+
+- Right-click a tested row and verify the popover shows `Re-test (base)`,
+  `Probe capabilities`, and `Probe deployed ctx` buttons above the model-card
+  link.
+- Verify all three are disabled without `NVIDIA_API_KEY` and while any batch
+  or another row action is running.
+- Click `Probe deployed ctx` on a row that already has a numeric
+  `Context (Deployed)` and verify it re-derives the value (`force=1`) — batch
+  runs never do this — and that the status bar reports the outcome with its
+  provenance.
+- Click `Probe capabilities` and verify only that row's capability cells clear
+  and refill.
 
 ### Usage Popover
 

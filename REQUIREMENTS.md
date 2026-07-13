@@ -134,6 +134,10 @@ Provide a local dashboard for inspecting the free model catalog on `build.nvidia
 ### Usage Examples
 
 - Right-clicking a row must open a popover with:
+  - per-row forced actions: base re-test, capability probe, and deep context
+    probe (`force=1` — must re-derive `Context (Deployed)` even when a numeric
+    value exists), disabled during batches, other row actions, or without an
+    API key,
   - a clickable link to that model's `build.nvidia.com` model card,
   - the publisher-stated use case (hidden when not provided in `model_specs.json`),
   - a copyable cURL snippet that references `NVIDIA_API_KEY` and targets `https://integrate.api.nvidia.com/v1/chat/completions`.

@@ -429,6 +429,27 @@ button:hover {
   word-break: break-all;
 }
 
+.usage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+
+.usage-actions button {
+  background: var(--pop-btn-bg);
+  color: var(--pop-btn-text);
+  border: 1px solid var(--pop-btn-border);
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.usage-actions button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .usage-block {
   border: 1px solid var(--block-border);
   border-radius: 8px;

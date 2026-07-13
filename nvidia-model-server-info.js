@@ -3274,6 +3274,7 @@ app.get("/api/test-model", async (req, res) => {
 // deepProbeDetail fields describing what the run concluded.
 app.get("/api/deep-context-probe", async (req, res) => {
   const modelId = req.query.model;
+  const force = req.query.force === "1";
   if (!modelId) return res.status(400).json({ error: "Missing model parameter" });
 
   const previousEntry = readProbeCacheEntry(modelId);
@@ -3282,7 +3283,9 @@ app.get("/api/deep-context-probe", async (req, res) => {
       error: "Model needs a successful base test before the deep context probe"
     });
   }
-  if (typeof previousEntry.deployedContextLength === "number") {
+  // Established numeric values are only re-derived on an explicit force —
+  // this probe can cost dozens of paced requests per model.
+  if (!force && typeof previousEntry.deployedContextLength === "number") {
     return res.json({
       ...previousEntry,
       deepProbeOutcome: "already_known",

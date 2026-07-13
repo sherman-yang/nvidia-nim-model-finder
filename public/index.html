@@ -51,7 +51,7 @@
         title="Probe reasoning support, structured output, tool_choice required, parallel tool calls, and vision for displayed available models. Hold Shift + Click to force re-probing.">Test
         Capabilities</button>
       <button id="probe-deployed-btn" type="button" class="test-btn"
-        title="Bisect the deployed context window for tested rows whose Context (Deployed) is still blank. Silent-clamp models are marked Untestable. Hold Shift + Click to also retry Untestable rows.">Probe
+        title="Probe the deployed context window for tested rows whose Context (Deployed) is still blank. Hold Shift + Click to force re-probing of every displayed tested row, including numeric values.">Probe
         Deployed Ctx</button>
       <div id="batch-progress-container" class="batch-progress-container" hidden>
         <progress id="batch-progress" value="0" max="100"></progress>
@@ -76,6 +76,18 @@
       <p id="usage-subtitle" class="usage-subtitle"></p>
       <p id="usage-meta" class="usage-meta"></p>
       <p id="usage-note" class="usage-meta"></p>
+
+      <div class="usage-actions">
+        <button id="usage-retest-btn" type="button"
+          title="Force a fresh base test (availability, limits, tool support) for this row.">Re-test
+          (base)</button>
+        <button id="usage-caps-btn" type="button"
+          title="Force a fresh capability probe (reasoning, structured output, tool_choice required, parallel tools, vision) for this row.">Probe
+          capabilities</button>
+        <button id="usage-deep-btn" type="button"
+          title="Force the deep context probe for this row, re-deriving Context (Deployed) even when a value already exists.">Probe
+          deployed ctx</button>
+      </div>
 
       <div class="usage-block">
         <div class="usage-block-head">

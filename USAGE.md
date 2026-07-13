@@ -102,6 +102,8 @@ Click `Probe Deployed Ctx` to bisect the deployed context window for displayed r
 
 `Untestable` remains only when the input side is unusable too (unparseable input rejection, or the gateway 413s below the card size). Inconclusive runs (timeout, backend error, rate limit) change nothing and stay retryable; rate-limited rows join the batch's deferred 429 retry rounds. Hover the `Context (Deployed)` cell to read how the value was established — error-disclosed values include a raw snippet of the server's own rejection sentence.
 
+Hold `Shift` while clicking to force re-probing of every displayed tested row — `Untestable`, `≥N`, and numeric values alike (`force=1`). Rows without a successful base test are always excluded: the probe requires availability. All three batch buttons share the same semantics: plain click tests only what is missing, `Shift + Click` forces everything displayed.
+
 ## Understanding The Key Columns
 
 - `Labels`: Plain capability tags pulled from the build.nvidia.com model card (for example `MoE`, `agentic`, `coding`, `Multimodal`, `Tool Use`). Sortable and searchable through the global filter. System labels containing `:` are stripped.
@@ -126,6 +128,11 @@ Click `Probe Deployed Ctx` to bisect the deployed context window for displayed r
 
 Right-click any model row to open a usage popover containing:
 
+- **Per-row forced actions** — three buttons that run the test flows for just this row, without touching the rest of the table:
+  - `Re-test (base)` — fresh availability/limits/tool-support test (same as the row's `Re-test` button).
+  - `Probe capabilities` — clears and re-runs the capability probes for this row.
+  - `Probe deployed ctx` — forces the deep context probe, re-deriving `Context (Deployed)` **even when a numeric value already exists** (the only way to do that; batch runs never re-probe numeric values). The outcome and its provenance land in the status bar and the cell tooltip.
+  The buttons are disabled while any batch or another row action is running, or when `NVIDIA_API_KEY` is not set.
 - **Model card link** — clickable URL to that model's page on `build.nvidia.com` (`https://build.nvidia.com/<publisher>/<model>/modelcard`).
 - **Use case** — the publisher's stated use-case sentence parsed from the model card. Hidden when the spec entry has no use case (some models genuinely don't state one).
 - **cURL snippet** — ready to paste, references the `NVIDIA_API_KEY` environment variable, target endpoint is `https://integrate.api.nvidia.com/v1/chat/completions`, body uses `max_tokens = min(spec maxOutputTokens, 512)`.
@@ -160,7 +167,7 @@ The same refresh can also be triggered from the command line: `npm run populate-
 - `Not Tested` in `Context (Card)`: no entry exists in `model_specs.json` for this model. Run `Force Refresh Data` (or `npm run populate-specs`) to repopulate.
 - numeric `Context (Card)` value: pulled from `model_specs.json` (publisher's model card on build.nvidia.com).
 - blank `Context (Deployed)`: the model has not completed a live test yet, or the limits probe could not parse a value — run `Probe Deployed Ctx` to bisect it.
-- `Untestable` in `Context (Deployed)`: the server clamps `max_tokens` silently AND the input-side probe could not extract a value either (unparseable rejection, or the gateway rejects large payloads below the card size). Hover the cell for the exact reason; `Shift + Probe Deployed Ctx` retries these rows.
+- `Untestable` in `Context (Deployed)`: the server clamps `max_tokens` silently AND the input-side probe could not extract a value either (unparseable rejection, or the gateway rejects large payloads below the card size). Hover the cell for the exact reason; `Shift + Probe Deployed Ctx` (or the row's right-click forced action) re-probes these rows.
 - `Rate Limited`: the backend hit NVIDIA's request cap and backed off. Retry the row later or rerun the batch after the cooldown window.
 - `Inactive`: the availability test failed for that model.
 - `Error`: the probe failed before a usable result could be determined.

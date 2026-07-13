@@ -25,7 +25,8 @@ and refresh behavior that rebuilds local model-card data from NVIDIA sources.
   toggleable / none observed), structured output
   (`response_format` json_schema and `nvext.guided_json`),
   `tool_choice: "required"`, parallel tool calls, and vision input
-- Right-click cURL examples for the selected model
+- Right-click popover per model: forced single-row actions (base re-test,
+  capability probe, deep context probe) plus copyable cURL examples
 - Duplicate model IDs removed before rendering
 
 ## Quick Start
@@ -64,7 +65,7 @@ search filter.
 | Test Capabilities | Batch-runs the capability probes (reasoning support, structured output, `tool_choice: "required"`, parallel tool calls, vision) for displayed rows whose capabilities are untested. Requires `NVIDIA_API_KEY`. |
 | Shift + Click on Test Capabilities | Forces capability re-probing of every displayed row. |
 | Probe Deployed Ctx | Finds the deployed context window for displayed rows that completed a base test but whose `Context (Deployed)` is still blank — bisecting the `max_tokens` boundary, or probing from the input side when the server clamps silently. Requires `NVIDIA_API_KEY`. |
-| Shift + Click on Probe Deployed Ctx | Also retries rows previously marked `Untestable` or `≥N`. |
+| Shift + Click on Probe Deployed Ctx | Forces re-probing of every displayed tested row — `Untestable`, `≥N`, and numeric values alike (`force=1`). |
 | Force Refresh Data | Clears probe cache, reloads `/v1/models`, re-pulls model cards, rebuilds `model_specs.json`, and reloads table data. |
 
 ## Data Sources

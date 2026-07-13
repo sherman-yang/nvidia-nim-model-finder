@@ -19,6 +19,9 @@ const usageNote = document.getElementById("usage-note");
 const usageCurl = document.getElementById("usage-curl");
 const usageCloseBtn = document.getElementById("usage-close-btn");
 const usageCopyButtons = document.querySelectorAll("[data-copy-target]");
+const usageRetestBtn = document.getElementById("usage-retest-btn");
+const usageCapsBtn = document.getElementById("usage-caps-btn");
+const usageDeepBtn = document.getElementById("usage-deep-btn");
 
 const CHAT_COMPLETIONS_URL = "https://integrate.api.nvidia.com/v1/chat/completions";
 const DEFAULT_SEARCH_TEXT = "agent";
@@ -63,6 +66,8 @@ const state = {
 
 
 let activeUsageSnippets = null;
+let activeUsageRow = null;
+let isRowActionRunning = false;
 let isBatchTesting = false;
 let isCapsBatchTesting = false;
 let isDeepCtxTesting = false;
@@ -160,7 +165,7 @@ function applyApiKeyGating() {
   probeDeployedBtn.disabled = disabled;
   probeDeployedBtn.title = disabled
     ? why
-    : "Bisect the deployed context window for tested rows whose Context (Deployed) is still blank. Silent-clamp models are marked Untestable. Hold Shift + Click to also retry Untestable rows.";
+    : "Probe the deployed context window for tested rows whose Context (Deployed) is still blank. Hold Shift + Click to force re-probing of every displayed tested row, including numeric values.";
 }
 
 function setStatus(text) {
@@ -317,12 +322,35 @@ function hideUsagePopover() {
   usagePopover.hidden = true;
   state.activeUsageModelId = "";
   activeUsageSnippets = null;
+  activeUsageRow = null;
 }
 
 function showUsagePopover(row, clientX, clientY) {
   const usage = buildUsageSnippets(row);
   state.activeUsageModelId = usage.modelId;
   activeUsageSnippets = usage.snippets;
+  activeUsageRow = row;
+
+  // Per-row action buttons: need the API key and no batch or other row action
+  // in flight (they share the backend's global probe rate limiter anyway).
+  const actionsBlocked =
+    !state.apiKeyConfigured || isBatchTesting || isCapsBatchTesting || isDeepCtxTesting || isRowActionRunning;
+  const blockedWhy = !state.apiKeyConfigured
+    ? "Set NVIDIA_API_KEY to enable live probing"
+    : "Another test is running — wait for it to finish or stop it";
+  for (const btn of [usageRetestBtn, usageCapsBtn, usageDeepBtn]) {
+    btn.disabled = actionsBlocked;
+    if (actionsBlocked) {
+      btn.title = blockedWhy;
+    }
+  }
+  if (!actionsBlocked) {
+    usageRetestBtn.title = "Force a fresh base test (availability, limits, tool support) for this row.";
+    usageCapsBtn.title =
+      "Force a fresh capability probe (reasoning, structured output, tool_choice required, parallel tools, vision) for this row.";
+    usageDeepBtn.title =
+      "Force the deep context probe for this row, re-deriving Context (Deployed) even when a value already exists.";
+  }
 
   usageTitle.textContent = "Model Usage Examples";
   usageSubtitle.textContent = `Model: ${usage.modelId}`;
@@ -815,6 +843,20 @@ async function runBatchTest(force = false) {
   render(); // restore normal status text
 }
 
+function clearRowCapsFields(row) {
+  row.reasoningSupport = "";
+  row.reasoningSupportDetail = "";
+  row.structuredOutput = "";
+  row.structuredOutputDetail = "";
+  row.parallelToolCalls = "";
+  row.parallelToolCallsDetail = "";
+  row.toolChoiceRequired = "";
+  row.toolChoiceRequiredDetail = "";
+  row.visionSupport = "";
+  row.visionSupportDetail = "";
+  row.capsChecked = false;
+}
+
 // One capability-probe request for one row; used by the caps batch loop and
 // its deferred 429 retry rounds.
 async function capsTestRow(row) {
@@ -901,17 +943,7 @@ async function runCapsBatchTest(force = false) {
       console.error("Failed to reset caps cache on backend", e);
     }
     for (const row of visibleRows) {
-      row.reasoningSupport = "";
-      row.reasoningSupportDetail = "";
-      row.structuredOutput = "";
-      row.structuredOutputDetail = "";
-      row.parallelToolCalls = "";
-      row.parallelToolCallsDetail = "";
-      row.toolChoiceRequired = "";
-      row.toolChoiceRequiredDetail = "";
-      row.visionSupport = "";
-      row.visionSupportDetail = "";
-      row.capsChecked = false;
+      clearRowCapsFields(row);
     }
     render();
   }
@@ -953,11 +985,13 @@ async function runCapsBatchTest(force = false) {
   render();
 }
 
-// One deep-context-probe request for one row; used by the deep batch loop
-// and its deferred 429 retry rounds.
-async function deepProbeRow(row, statusPrefix) {
+// One deep-context-probe request for one row; used by the deep batch loop,
+// its deferred 429 retry rounds, and the forced per-row popover action.
+// Returns the response data, or null on failure.
+async function deepProbeRow(row, statusPrefix, force = false) {
   try {
-    const r = await fetch(`/api/deep-context-probe?model=${encodeURIComponent(row.modelId)}`);
+    const url = `/api/deep-context-probe?model=${encodeURIComponent(row.modelId)}${force ? "&force=1" : ""}`;
+    const r = await fetch(url);
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || "Bad status");
 
@@ -973,8 +1007,10 @@ async function deepProbeRow(row, statusPrefix) {
       batchStatus.textContent = `${statusPrefix}: ${row.modelId} — ${data.deepProbeOutcome}`;
     }
     render();
+    return data;
   } catch (e) {
     console.error(`Deep context probe failed for ${row.modelId}:`, e);
+    return null;
   }
 }
 
@@ -998,10 +1034,14 @@ async function runDeepCtxBatch(force = false) {
     return; // one batch at a time; the other batch owns the progress bar
   }
 
+  // Plain click: only rows never deep-probed (blank Context (Deployed)).
+  // Shift force: every displayed row that has a successful base test —
+  // including numeric values, which are re-derived via force=1. Rows without
+  // a base test are always excluded (the probe requires availability).
   const visibleRows = getFilteredAndSortedRows();
   const targets = visibleRows.filter((row) => {
     const tested = typeof row.liveTest === "string" && row.liveTest.includes("ms");
-    if (!tested || typeof row.deployedContextLength === "number") {
+    if (!tested) {
       return false;
     }
     return force ? true : row.deployedContextLength === "";
@@ -1031,7 +1071,7 @@ async function runDeepCtxBatch(force = false) {
     batchProgress.value = count;
     batchStatus.textContent = `Deep context probe ${count}/${targets.length}: ${row.modelId}...`;
 
-    await deepProbeRow(row, `Deep context probe ${count}/${targets.length}`);
+    await deepProbeRow(row, `Deep context probe ${count}/${targets.length}`, force);
 
     if (isRateLimitedRow(row)) {
       rateLimitedRows.push(row);
@@ -1039,7 +1079,7 @@ async function runDeepCtxBatch(force = false) {
   }
 
   await runRateLimitRetryRounds(rateLimitedRows, signal, "Deep context probe", (row) =>
-    deepProbeRow(row, "Deep context probe (429 retry)")
+    deepProbeRow(row, "Deep context probe (429 retry)", force)
   );
 
   isDeepCtxTesting = false;
@@ -1463,8 +1503,74 @@ testCapsBtn.addEventListener("click", (e) => {
 });
 
 probeDeployedBtn.addEventListener("click", (e) => {
-  // If user holds Shift while clicking, also retry rows marked Untestable
+  // Shift forces re-probing of every displayed tested row
   runDeepCtxBatch(e.shiftKey);
+});
+
+// Per-row forced actions in the right-click popover. Each grabs the row,
+// closes the popover, and runs exactly one row's probes; the backend's global
+// rate limiter paces the underlying requests as usual.
+function takeUsageRowForAction() {
+  if (isRowActionRunning || isBatchTesting || isCapsBatchTesting || isDeepCtxTesting) {
+    return null;
+  }
+  const row = activeUsageRow;
+  hideUsagePopover();
+  return row;
+}
+
+usageRetestBtn.addEventListener("click", async () => {
+  const row = takeUsageRowForAction();
+  if (!row) return;
+  isRowActionRunning = true;
+  try {
+    const btn = document.querySelector(`tr[data-model-id="${row.modelId}"] .live-test-btn`);
+    await runLiveTest(row, btn);
+  } finally {
+    isRowActionRunning = false;
+  }
+});
+
+usageCapsBtn.addEventListener("click", async () => {
+  const row = takeUsageRowForAction();
+  if (!row) return;
+  isRowActionRunning = true;
+  try {
+    setStatus(`Capability probe (forced): ${row.modelId}...`);
+    try {
+      await fetch("/api/reset-cache", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ models: [row.modelId], scope: "caps" })
+      });
+    } catch (e) {
+      console.error("Failed to reset caps cache on backend", e);
+    }
+    clearRowCapsFields(row);
+    render();
+    await capsTestRow(row);
+    setStatus(`Capability probe finished: ${row.modelId}`);
+  } finally {
+    isRowActionRunning = false;
+  }
+});
+
+usageDeepBtn.addEventListener("click", async () => {
+  const row = takeUsageRowForAction();
+  if (!row) return;
+  isRowActionRunning = true;
+  try {
+    setStatus(`Deep context probe (forced): ${row.modelId}... (a full bisection can take a minute or two)`);
+    const data = await deepProbeRow(row, "", true);
+    const detail = data && data.deepProbeDetail ? ` (${String(data.deepProbeDetail).slice(0, 140)})` : "";
+    setStatus(
+      data
+        ? `Deep context probe finished: ${row.modelId} — ${data.deepProbeOutcome || "done"}${detail}`
+        : `Deep context probe failed: ${row.modelId} — see console`
+    );
+  } finally {
+    isRowActionRunning = false;
+  }
 });
 
 usageCloseBtn.addEventListener("click", () => {

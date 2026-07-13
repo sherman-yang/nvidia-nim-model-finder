@@ -156,8 +156,8 @@ The final result is written to `model_limits_cache.json` and the in-memory paylo
 `GET /api/deep-context-probe?model=...` targets one model that already has a
 successful base test (`isAvailable === true` in a current-schema cache entry,
 otherwise `409`) but whose `deployedContextLength` is still blank. Numeric
-values return immediately without probing. The flow
-(`probeDeployedContextBinary`):
+values return immediately without probing unless `force=1` is passed (used by
+the popover's per-row forced action). The flow (`probeDeployedContextBinary`):
 
 1. Re-send the oversized `max_tokens` request once:
    - HTTP `200` → the server clamps `max_tokens` silently; no output-side
@@ -292,7 +292,7 @@ The frontend:
 - `Probe Deployed Ctx` runs `/api/deep-context-probe` serially for displayed
   rows that completed a base test (`liveTest` shows a latency) and whose
   `deployedContextLength` is blank. Numeric values are never re-probed.
-- `Shift + Click` also retries rows previously marked `Untestable` or holding a `≥N` lower bound.
+- `Shift + Click` forces re-probing of every displayed tested row — `Untestable`, `≥N`, and numeric values alike (the batch then calls the endpoint with `force=1`). Rows without a successful base test are always excluded; the probe requires availability.
 - Only one batch (base, capability, or deep) runs at a time; all share the
   progress bar and the same backend rate limiter.
 
@@ -315,7 +315,17 @@ Rows that hit NVIDIA rate limits show `Rate Limited` in the live probe output an
 
 ### Usage Popover
 
-The right-click popover renders three things, in order:
+The popover opens with three per-row forced action buttons (`Re-test (base)`,
+`Probe capabilities`, `Probe deployed ctx`). Each runs the corresponding flow
+for just that row: the base action reuses the row `Re-test` path (scope-base
+cache reset included), the capability action resets `scope:"caps"` then
+re-probes, and the deep action calls `/api/deep-context-probe?force=1` — the
+only path that re-derives an already-numeric `Context (Deployed)` (batch runs
+never re-probe numeric values). The buttons are disabled while any batch or
+another row action runs, or without an API key; requests still go through the
+backend's global rate limiter.
+
+Below the actions, the popover renders three things, in order:
 
 1. A clickable link to the model's `build.nvidia.com` model card (opens in a new tab).
 2. The publisher's stated use case (`useCase`) parsed from the model card and stored in `model_specs.json`. Hidden when no use case is available.
