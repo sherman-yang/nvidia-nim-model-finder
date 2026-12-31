@@ -2,7 +2,7 @@
 
 [中文](CHANGELOG.zh-CN.md)
 
-## 2.0.0 (not released yet)
+## 2.0.0 (2026-12-31)
 
 - Every model in NVIDIA's catalogue, read from its pages for machines, with how each one is called and what NVIDIA's own service list says about it
 - An address check for models that are not called with messages, and the end date of models that NVIDIA has taken down

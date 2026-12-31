@@ -1,7 +1,7 @@
 {
-  "name": "nvidia-model-info",
+  "name": "nvidia-nim-model-finder",
   "version": "2.0.0",
-  "description": "Find a good model on NVIDIA NIM (build.nvidia.com): intelligence scores, measured uptime, tool-calling success, speed and real context limits for AI agents.",
+  "description": "Find and test NVIDIA NIM models (build.nvidia.com) for AI agents: uptime, latency, tool calling, real context window and intelligence scores.",
   "type": "module",
   "bin": {
     "nim-finder": "src/cli.ts"
@@ -21,14 +21,23 @@
     "nim",
     "build.nvidia.com",
     "llm",
+    "llm-benchmark",
     "ai-agents",
+    "coding-agent",
     "tool-calling",
+    "function-calling",
     "model-comparison",
-    "uptime"
+    "uptime",
+    "free-llm-api"
   ],
   "license": "MIT",
   "devDependencies": {
     "@types/node": "^22.20.8",
     "typescript": "^7.1.2"
+  },
+  "homepage": "https://github.com/sherman-yang/nvidia-nim-model-finder",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sherman-yang/nvidia-nim-model-finder.git"
   }
 }

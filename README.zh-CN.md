@@ -1,14 +1,28 @@
 # NIM Model Finder
 
-[![MIT 许可证](https://img.shields.io/github/license/sherman-yang/nvidia-model-info)](LICENSE)
+[![MIT 许可证](https://img.shields.io/github/license/sherman-yang/nvidia-nim-model-finder)](LICENSE)
 
 [English](README.md)
 
-在 NVIDIA NIM（build.nvidia.com）上找到好模型。NVIDIA 目录里的每个模型都在这里，不只是统一 API 上的那些。你可以按智能分数、实测可用率、工具调用成功率、速度和实际部署的上下文窗口筛选和排序，并一键测试其中任何一个。
+NIM Model Finder 帮你在 NVIDIA NIM（[build.nvidia.com](https://build.nvidia.com/models)）上选出真正适合你的 AI Agent 的模型。它用你自己的 API key 实测托管模型：模型有没有回答、有多快、工具调用是否正确、实际部署的上下文窗口有多大。结果与 NVIDIA 的宣称值和公开的智能分数并排显示。
 
-**它的不同之处：** 它用你自己的 key，在你需要的时候实测托管模型。宣称值和实测值并排显示，没测过就写没测过，没有分数就空着。任何数值都不估算。
+**它的不同之处：** 宣称值和实测值并排显示，没测过就写没测过，没有分数就空着。任何数值都不估算，每个结论都附上理由。
 
-它在你的电脑上运行，适合为 AI Agent 挑选模型的人，也适合自己挑选模型的 AI Agent。
+它是免费的，以网页和命令行的形式在你的电脑上运行，支持中文和英文。
+
+![NIM Model Finder 的表格：筛选条件、推荐的模型，以及智能分数、可用率、工具调用和上下文窗口等列](docs/page.zh-CN.png)
+
+图中是虚构的模型。你看到的会是你自己的测试结果。
+
+## 适合什么时候用
+
+- 你要为编程 Agent、带工具的自动化、长文档、图片或数据提取挑选 NIM 模型。
+- NVIDIA 列表里的某个模型超时或回答“找不到”，你想知道现在哪些能用。
+- 你想看标有“Free Endpoint”的模型，并按智能分数、可用率或速度排序。
+- 你用过的模型不见了，你需要它的停用日期和替代品。
+- 你想让 AI Agent 根据 JSON 自己挑选模型。
+
+它不是代理或路由，也不测试部署在你自己硬件上的 NIM 容器。
 
 ## 功能
 
@@ -16,7 +30,7 @@
 - **完整目录。** NVIDIA 发布的每个模型都在这里，取自它自己的页面：统一 API 上的、有独立地址的，以及只能下载的。每个都会标明属于哪一种。搜索 NVIDIA 已下架的模型时，会显示它停用的日期。
 - **立即测试。** 每行都有“测试”按钮，另有一个按钮测试筛选出的所有模型。模型正在检查时，它的按钮会显示“排队中”或“测试中…”并锁定。有独立地址的模型会在那个地址上用一个空请求检查。
 - **按需自动测试。** 模型和间隔由你选，开启和停止也由你决定。每次启动后都是关闭的。
-- **明确的结论。** 推荐、有限可用、避免或数据不足，并且总是附上理由。没有说不清来源的总分。
+- **明确的结论。** 推荐；可用，但有不足；不建议使用；或数据不足，并且总是附上理由。没有说不清来源的总分。
 - **面向 Agent 的可靠性。** 可用率，正确的工具调用，完成的多步任务，以及出了什么问题。
 - **按你的方式排序。** 点击一列，先显示最好的值；再点一次，顺序反过来；第三次点击取消这一列的排序。数值相同时由后面选的列决定：先点可用率，再点智能分数，就能看到最可靠的模型中最聪明的。没有数值的模型总是排在最后。
 - **真实的限制。** 找出实际部署的上下文窗口，它可能比模型卡写的小。
@@ -29,8 +43,8 @@
 需要 [Node.js](https://nodejs.org) 22.18 或更新版本。应用本身不使用其他软件包。
 
 ```bash
-git clone https://github.com/sherman-yang/nvidia-model-info.git
-cd nvidia-model-info
+git clone https://github.com/sherman-yang/nvidia-nim-model-finder.git
+cd nvidia-nim-model-finder
 export NVIDIA_API_KEY="nvapi-..."
 npm start
 ```
@@ -38,6 +52,8 @@ npm start
 打开 `http://localhost:4920`。没有 key 时可以看到公开数据，但不会进行任何测试。可以在 [build.nvidia.com](https://build.nvidia.com) 创建 key。
 
 在你要求之前，不会测试任何模型。点击某一行的**测试**，或点击**测试这 N 个**测试筛选出的所有模型。结果显示在“当前状态”一列。
+
+它帮你找到模型了吗？[给这个仓库点个 star](https://github.com/sherman-yang/nvidia-nim-model-finder)。GitHub 上的很多排名取决于 star，你的 star 能帮助有同样问题的人找到它。
 
 如果需要可用率和结论，请为你关注的模型勾选**自动**，再点击**开始**。一个结论需要 20 次可用性检查，每 30 分钟检查一次时大约需要 10 小时。应用只能在运行时测量。
 
@@ -80,7 +96,27 @@ node --disable-warning=ExperimentalWarning src/cli.ts find coding-agent --json
 
 ### 编程 Agent 用哪个 NVIDIA NIM 模型最好？
 
-答案会变，因为模型有上有下，托管端点也时好时坏。运行 `npm run nim -- find coding-agent`。NIM Model Finder 先检查可用率、工具调用、多步任务和上下文窗口，再把通过的模型按智能分数排序。
+答案会变，因为模型有上有下，托管端点也时好时坏。在页面上点击**编程 Agent**，或运行 `npm run nim -- find coding-agent`。NIM Model Finder 先检查可用率、工具调用、多步任务和上下文窗口，再把通过的模型按智能分数排序。
+
+### 哪些 NVIDIA NIM 模型是免费的？
+
+2026-12-31，NVIDIA 的目录列出 90 个模型，其中 28 个标有“Free Endpoint”，里面 14 个是对话模型。打开筛选条件“标有‘Free Endpoint’”就能看到今天的情况。NVIDIA 的[试用条款](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf)允许把托管的试用 API 用于测试和评估，不能用于生产。开始之前请先阅读条款，也请留意其中关于自动化测试的内容。
+
+### 为什么 NVIDIA NIM 模型会超时或返回 404？
+
+在列表里不代表模型会回答。`GET /v1/models` 返回 200 时，对话请求可能[完全没有回答](https://forums.developer.nvidia.com/t/nvidia-nim-glm-5-3-chat-completions-time-out-while-v1-models-returns-http-200/385872)；列表里也有你的账号无法调用的模型。例如 2026-12-31，对 `gemma-3-12b-it` 的请求得到的回答是此账号“找不到”。点击**测试**，就能看到模型对你的 key 有什么反应。无法调用的模型会标为“不建议使用”，筛选条件“隐藏无法调用的模型”可以隐藏它们。
+
+### build.nvidia.com 上的 DeepSeek、Llama 3.3 和 gpt-oss 去哪了？
+
+NVIDIA 已经把它们下架。2026-12-31 查询时，它的 API 给出的停用日期是：`deepseek-v4.1-flash` 为 2026-11-16，`deepseek-v4-pro-0813` 为 2026-09-14，`llama-3.3-70b-instruct` 为 2026-08-26，`gpt-oss-120b` 为 2026-09-03。在页面上搜索名称，就能看到它的停用日期。完整列表在 [rules/retired.json](rules/retired.json) 里。
+
+### 怎样检查 NIM 模型是否支持工具调用？
+
+在模型的详情页查看“宣称值与实测值”，或点击那里的**工具调用**。NIM Model Finder 会给模型一些只有一个正确答案的任务：调用一个工具，从多个工具中选对一个，不需要时不调用，以及把一次调用的结果用于下一次。它统计名称和参数完全正确的次数。
+
+### NVIDIA NIM API 的请求上限是多少？
+
+有用户[报告免费账号为每分钟 40 个请求](https://forums.developer.nvidia.com/t/getting-429-too-many-request-for-nim-cloud-api/335755)。我们不知道 NVIDIA 官方是否给出过数字。无论你启动多少测试，NIM Model Finder 在任意 60 秒内最多发出 39 个请求，但它看不到使用同一个 key 的其他程序。
 
 ### 为什么模型显示“数据不足”？
 
@@ -94,10 +130,6 @@ node --disable-warning=ExperimentalWarning src/cli.ts find coding-agent --json
 
 由你在页面上选择：1、3、7、14 或 30 天，初始为 7 天。所有数字只使用这段时间的结果，更早的会被删除。从 NVIDIA 列表中消失的模型会立刻从页面消失，数据在一天后删除。
 
-### 为什么有的模型在列表里，却立刻被标为“不建议使用”？
-
-NVIDIA 的列表里也有无法调用的模型。例如 2026-12-31，对 `gemma-3-12b-it` 的请求得到的回答是此账号“找不到”。无论模型卡怎么写，这样的模型都没有用处，所以会标为“无法调用”。使用筛选条件“隐藏无法调用的模型”可以隐藏它们。
-
 ### 智能分数从哪里来？
 
 来自 Epoch AI 的 [Epoch Capabilities Index](https://epoch.ai/eci)。它评价的是模型本身，不是 NVIDIA 托管的版本。很多模型没有分数，应用会直接说明。如果你有自己的 Artificial Analysis key，它的指数会在你的电脑上并排显示。
@@ -109,10 +141,6 @@ NVIDIA 的列表里也有无法调用的模型。例如 2026-12-31，对 `gemma-
 ### 测试会用掉多少请求？
 
 在你启动测试之前，一个也没有。“测试”按钮使用一个请求，支持工具调用的模型使用两个。自动测试在开启之前，页面会显示每天的请求数：五个 Agent 模型按标准间隔约为 360 个。所有请求共用一个限速，每分钟最多 39 个。计算方法见 [METHODOLOGY.zh-CN.md](METHODOLOGY.zh-CN.md)。
-
-### build.nvidia.com 上的模型可以免费用于生产吗？
-
-不可以。NVIDIA 的[试用条款](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf)允许把托管的试用 API 用于测试和评估，不能用于生产。开始之前请先阅读条款，也请留意其中关于自动化测试的内容。
 
 ### 我的 key 或数据会被发送到别处吗？
 

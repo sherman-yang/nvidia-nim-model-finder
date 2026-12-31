@@ -18,7 +18,7 @@ function shape(text: string) {
     code,
     tableRows: [...prose.matchAll(/^\|/gm)].length,
     listItems: [...prose.matchAll(/^(-|\d+\.) /gm)].length,
-    links: [...prose.matchAll(/\]\(([^)]+)\)/g)].map((m) => m[1].replace(".zh-CN.md", ".md")).sort(),
+    links: [...prose.matchAll(/\]\(([^)]+)\)/g)].map((m) => m[1].replace(".zh-CN.", ".")).sort(),
     inlineCode: [...new Set([...prose.matchAll(/`([^`\n]+)`/g)].map((m) => m[1]))].sort()
   };
 }
