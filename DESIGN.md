@@ -44,19 +44,20 @@ NIM API ── tests ── probes ──┘       │
 - **Unknown stays unknown.** A model without a score goes to the end of the list. When sources disagree about the context window, all values are shown, and the smallest one is used until it is measured.
 - **A match must be unambiguous.** Sources spell names differently. If two models could be meant, none is matched, because a wrong score is worse than no score.
 - **A source is used completely or not at all.** If a source fails, its last values stay, with their date. An empty model list counts as a failure, so that a hiccup does not look like a mass removal.
-- **Fixed distance between requests.** Bursts are not possible, because the limit belongs to the whole account.
+- **Fixed distance between requests.** Bursts are not possible, because the limit belongs to the whole account. The distance is a little longer than the limit needs, and a request that would leave too late takes a new place, so no 60 seconds hold more than 39 requests.
 - **No packages at run time.** Node.js runs TypeScript directly and includes SQLite, so there is no build step and little that can become outdated.
 - **No test without a person.** Tests spend your quota, so nothing runs until you press a button, and automatic tests are off after every start. The chosen models and intervals are remembered, the running state is not.
 - **A click is not a sample.** Results of the Test button are stored under their own name and never enter the uptime.
 - **Places of their own.** A silent model blocks its place for a minute. Tests that you start have eight places and automatic ones four, so neither waits for the other.
 - **Stop means stop.** Waiting tests are dropped, and a running one ends before its next request. A stopped test stays due.
-- **Only this computer.** Tests spend your quota. The server therefore refuses other host names, other websites and plain forms.
+- **Only this computer.** Tests spend your quota. The server therefore refuses other host names, other websites and plain forms, and nothing that sends a request can be started by a plain link.
+- **Outside text stays text.** Names and addresses from the sources may only contain harmless characters, and everything in an example is quoted, because people paste it into a shell.
 
 ## Data
 
 `data/history.sqlite` holds the history. Claims (`facts`) and measurements are in separate tables, and each value has its source and time. Every single test is kept for the time you choose, so each percentage can be recalculated. The app deletes older results when it starts, every hour, and when you shorten the time.
 
-The first reading of a source is the starting point. From then on, differences go into `changes`. A model that is missing from a complete list is hidden at once and deleted after 24 hours, in case the list was incomplete for a moment.
+The first reading of a source is the starting point and brings no news. A failed reading of the model list or the catalogue is repeated after 15 minutes. From then on, differences go into `changes`. A model that is missing from a complete list is hidden at once and deleted after 24 hours, in case the list was incomplete for a moment.
 
 ## Checks
 

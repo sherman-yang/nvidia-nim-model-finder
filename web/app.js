@@ -116,6 +116,8 @@ function scoreCell(m) {
 
 let status = null;
 let rules = null;
+/** Models NVIDIA has taken down, so that a search for one gets an answer. */
+let retired = [];
 let drawing = 0;
 /** Set by a page that can show new results without being built again. */
 let refreshPage = null;
@@ -181,9 +183,12 @@ async function act(action, message) {
 const clock = (since) => h("span", { className: "clock", "data-since": since }, elapsed(since));
 const elapsed = (since) => `${Math.max(0, Math.round((Date.now() - Date.parse(since)) / 1000))} s`;
 
+/** It answered, but so late that an automatic check would have given up. */
+const isSlow = (m) => m.stats.now?.outcome === "ok" && m.stats.now.ttftMs > (status?.slowMs ?? 60_000);
+
 function nowCell(m) {
   const open = jobsOf(m.id);
-  const check = open.find((j) => j.suite === "quick" || j.suite === "heartbeat" || j.suite === "address");
+  const check = checkOf(m.id);
   if (check) return [h("b", {}, check.state === "waiting" ? "In line" : ["Testing, ", clock(check.startedAt)])];
   const { now } = m.stats;
   const longer = open.length > 0 && h("small", {}, `running: ${open.map((j) => SUITE_NAMES[j.suite].toLowerCase()).join(", ")}`);
@@ -192,8 +197,9 @@ function nowCell(m) {
     if (said) return [h("span", { className: "verdict", title: "From NVIDIA's own list of services, not from a test" }, mark(said[0]), said[1]), h("small", {}, "NVIDIA says so; not tested"), longer];
     return [h("span", { className: "soft" }, testable(m) ? "Not tested" : "No address to test"), longer];
   }
-  const level = now.outcome === "ok" ? (now.tool === null || now.tool === "ok" || OURS.has(now.tool) ? "good" : "limit") : OURS.has(now.outcome) ? "unknown" : "bad";
-  const answer = m.callStyle === "address" ? "Address works" : `Answers, ${seconds(now.ttftMs)}`;
+  const level = now.outcome === "ok" ? (!isSlow(m) && (now.tool === null || now.tool === "ok" || OURS.has(now.tool)) ? "good" : "limit") : OURS.has(now.outcome) ? "unknown" : "bad";
+  const slow = isSlow(m);
+  const answer = m.callStyle === "address" ? "Address works" : slow ? `Slow, ${Math.round(now.ttftMs / 1000)} s` : `Answers, ${seconds(now.ttftMs)}`;
   return [
     h("span", { className: "verdict", title: now.detail || null }, mark(level), now.outcome === "ok" ? answer : NOW[now.outcome] ?? `${OUTCOMES[now.outcome] ?? now.outcome}, try again`),
     h("small", {}, [now.tool === "ok" ? "tool call correct" : now.tool && `tool call: ${(OUTCOMES[now.tool] ?? now.tool).toLowerCase()}`, ago(now.at)].filter(Boolean).join(", ")),
@@ -201,12 +207,34 @@ function nowCell(m) {
   ];
 }
 
+/** The open check of a model, whoever started it. */
+const checkOf = (id) => jobsOf(id).find((j) => ["quick", "heartbeat", "address"].includes(j.suite));
+
 function testButton(m, message, label = "Test") {
-  const busy = jobsOf(m.id).some((j) => j.suite === "quick" || j.suite === "address");
-  return h("button", {
-    type: "button", className: "test", "data-key": `test:${m.id}`, disabled: !status?.keySet || busy, "aria-label": `Test ${m.id}`,
-    title: status?.keySet ? null : "Set NVIDIA_API_KEY and start the app again", onclick: () => act(() => api("test", { models: [m.id], suite: "check" }), message)
-  }, label);
+  const button = h("button", {
+    type: "button", className: "test", "data-key": `test:${m.id}`, "data-label": label, "aria-label": `Test ${m.id}`,
+    title: status?.keySet ? null : "Set NVIDIA_API_KEY and start the app again",
+    onclick: (e) => locked(e.currentTarget, () => act(() => api("test", { models: [m.id], suite: "check" }), message))
+  });
+  showState(button);
+  return button;
+}
+
+/** A test button is locked and says so while its model is being checked. */
+function showState(button) {
+  const check = checkOf(button.dataset.key.slice("test:".length));
+  button.disabled = !status?.keySet || Boolean(check);
+  button.textContent = !check ? button.dataset.label : check.state === "waiting" ? "In line" : "Testing…";
+}
+const showStates = () => { for (const button of main.querySelectorAll("button.test")) showState(button); };
+
+/** Locks a button at the click, before the server has answered. */
+async function locked(button, action) {
+  button.disabled = true;
+  button.textContent = "In line";
+  await action();
+  showStates();
+  await refreshPage?.(false);
 }
 
 // ---------- Models ----------
@@ -214,7 +242,7 @@ function testButton(m, message, label = "Test") {
 const least = (values, show) => [["", "Any"], ...values.map((v) => [String(v), show(v)])];
 const share = (v) => `${Math.round(v * 100)}%`;
 const SELECTS = [
-  ["kind", "Kind", []],
+  ["kind", "Kind", []], ["topic", "Topic", []],
   ["now", "Right now", [["", "Any"], ["ok", "Answers"], ["no", "Does not answer"], ["none", "Not tested"]]],
   ["verdict", "Verdict", [["", "Any"], ["recommended", "Recommended"], ["usable", "Usable or better"], ["not-enough-data", "Not enough data"], ["avoid", "Avoid"]]],
   ["score", "Intelligence, at least", least([100, 120, 130, 140, 145, 150, 155, 160], String)],
@@ -230,7 +258,7 @@ const SELECTS = [
 ];
 const SWITCHES = [
   ["free", "Labelled “Free Endpoint”"], ["partner", "Partner endpoint"], ["download", "Can be downloaded"],
-  ["tested", "Only values we tested"], ["unknown", "Also show unknown values"], ["dead", "Also show models that cannot be called"]
+  ["tested", "Only values we tested"], ["unknown", "Also show unknown values"], ["callable", "Hide models that cannot be called"]
 ];
 const SORT_OF = { intelligence: "score", reliability: "uptime", speed: "ttft", context: "context", popularity: "calls" };
 const RANKS = ["does-not-fit", "avoid", "not-enough-data", "usable", "recommended"];
@@ -260,7 +288,7 @@ const watched = (id) => status?.settings.watch.includes(id) ?? false;
 
 function readFilters(query) {
   const f = { purpose: query.get("purpose") ?? "any", q: query.get("q") ?? "", publishers: query.getAll("publisher"), can: query.getAll("can") };
-  for (const [key] of SELECTS) f[key] = query.get(key) ?? (key === "kind" ? "chat" : "");
+  for (const [key] of SELECTS) f[key] = query.get(key) ?? "";
   for (const [key] of SWITCHES) f[key] = query.get(key) === "1";
   f.sort = COLUMNS.some(([key]) => key === query.get("sort")) ? query.get("sort") : "score";
   f.up = query.has("up") ? query.get("up") === "1" : UPWARD.has(f.sort);
@@ -273,7 +301,7 @@ function filtersToHash(f) {
   if (f.q) q.set("q", f.q);
   for (const p of f.publishers) q.append("publisher", p);
   for (const c of f.can) q.append("can", c);
-  for (const [key] of SELECTS) if (f[key] !== (key === "kind" ? "chat" : "")) q.set(key, f[key]);
+  for (const [key] of SELECTS) if (f[key]) q.set(key, f[key]);
   for (const [key] of SWITCHES) if (f[key]) q.set(key, "1");
   if (f.sort !== "score") q.set("sort", f.sort);
   if (f.up !== UPWARD.has(f.sort)) q.set("up", f.up ? "1" : "0");
@@ -290,6 +318,7 @@ const purposeFilters = (p) => ({
 
 /** "yes", "no", or "unknown" when a value that a filter needs is missing. */
 function fits({ model: m, verdict: v }, f) {
+  const st = m.stats;
   let unknown = false;
   let no = false;
   const need = (value, test) => {
@@ -298,14 +327,15 @@ function fits({ model: m, verdict: v }, f) {
   };
   const words = f.q.toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.every((w) => m.id.toLowerCase().includes(w))) no = true;
-  if (f.kind !== "all" && m.kind !== f.kind) no = true;
+  if (f.kind && m.kind !== f.kind) no = true;
+  if (f.topic && !m.topics.includes(f.topic)) no = true;
+  if (f.callable && st.now?.outcome === "unavailable") no = true;
   if (f.publishers.length && !f.publishers.includes(m.publisher)) no = true;
   if (f.free && m.freeEndpoint !== true) no = true;
   if (f.partner && !m.partnerEndpoint) no = true;
   if (f.download && !m.downloadable) no = true;
   if (f.where && (f.where === "api" ? !(m.callStyle === "chat" || m.callStyle === "embed") : m.callStyle !== f.where)) no = true;
   if (f.runtime && m.runtimeStatus !== f.runtime) no = true;
-  const st = m.stats;
   if (f.now === "none" ? st.now : f.now && (!st.now || (st.now.outcome === "ok") !== (f.now === "ok"))) no = true;
   if (f.verdict && !(v === f.verdict || (f.verdict === "usable" && v === "recommended"))) no = true;
   if (f.score) need(m.intelligence?.value, (x) => x >= Number(f.score));
@@ -328,9 +358,11 @@ function fits({ model: m, verdict: v }, f) {
 async function modelsPage({ query }) {
   let f = readFilters(query);
   let rows = await api(`table?purpose=${encodeURIComponent(f.purpose)}`);
+  retired = await api("retired");
   const count = h("b", { role: "status" });
   const hidden = h("span", { className: "soft small" });
   const message = h("span", { className: "problem", role: "alert" });
+  const gone = h("div", { role: "status" });
   const best = h("div");
   const figures = h("div", { className: "figures" });
   const progress = h("span", { className: "progress" });
@@ -358,7 +390,12 @@ async function modelsPage({ query }) {
 
   function drawControls() {
     const key = document.activeElement?.getAttribute("data-key");
-    const kinds = [["all", "Every kind"], ...[...new Set(rows.map((r) => r.model.kind))].sort().map((k) => [k, k])];
+    const counted = (first, values, least = 1) => {
+      const n = new Map();
+      for (const v of values) n.set(v, (n.get(v) ?? 0) + 1);
+      return [["", first], ...[...n].filter(([v, c]) => c >= least || v === f.topic).sort(([a], [b]) => a.localeCompare(b)).map(([v, c]) => [v, `${v} (${c})`])];
+    };
+    const choices = { kind: counted("Every kind", rows.map((r) => r.model.kind)), topic: counted("Any topic", rows.flatMap((r) => r.model.topics), 2) };
     const publishers = [...new Set(rows.map((r) => r.model.publisher))].sort();
     const toggle = (list, item) => (list.includes(item) ? list.filter((x) => x !== item) : [...list, item]);
     const chip = (key, text, on, press) => {
@@ -378,21 +415,19 @@ async function modelsPage({ query }) {
         h("div", { className: "field" }, "Publisher", h("details", { className: "pick" }, summary, h("div", {}, publishers.map((p) => h("label", {},
           h("input", { type: "checkbox", checked: f.publishers.includes(p), onchange: () => { change({ publishers: toggle(f.publishers, p) }); name(); } }), p))))),
         SELECTS.map(([key, label, options]) => h("label", {}, label, h("select", { "data-key": key, onchange: (e) => change({ [key]: e.target.value }) },
-          (key === "kind" ? kinds : options).map(([v, text]) => h("option", { value: v, selected: v === f[key] }, text)))))),
+          (choices[key] ?? options).map(([v, text]) => h("option", { value: v, selected: v === f[key] }, text)))))),
       h("div", { className: "chips", role: "group", "aria-label": "Must be able to" }, h("span", { className: "label" }, "Must be able to"),
         Object.entries(CAPABILITY_NAMES).map(([key, text]) => chip(`can:${key}`, text, () => f.can.includes(key), () => change({ can: toggle(f.can, key) })))),
       h("div", { className: "chips", role: "group", "aria-label": "More" }, h("span", { className: "label" }, "More"),
         SWITCHES.map(([key, text]) => chip(key, text, () => f[key], () => change({ [key]: !f[key] }))),
-        h("button", { type: "button", className: "plain", "data-key": "clear", onclick: () => act(() => reset(purposeFilters(null)), message) }, "Clear all filters")));
+        h("button", { type: "button", className: "plain", "data-key": "clear", onclick: () => act(() => reset({ ...purposeFilters(null), kind: "chat" }), message) }, "Clear all filters, show only chat model")));
     if (key) controls.querySelector(`[data-key="${key}"]`)?.focus();
   }
 
   function fill() {
     const key = document.activeElement?.getAttribute("data-key");
-    const callable = rows.filter((r) => f.dead || f.now === "no" || r.model.stats.now?.outcome !== "unavailable");
-    const answers = callable.map((r) => [r, fits(r, f)]);
+    const answers = rows.map((r) => [r, fits(r, f)]);
     const unknown = answers.filter(([, a]) => a === "unknown").length;
-    const dead = rows.filter((r) => !callable.includes(r) && fits(r, f) !== "no").length;
     const get = COLUMNS.find(([k]) => k === f.sort)[2];
     const matching = answers.filter(([, a]) => a === "yes" || (f.unknown && a === "unknown")).map(([r]) => r);
     shown = [...matching].sort((a, b) => {
@@ -404,16 +439,19 @@ async function modelsPage({ query }) {
     });
 
     count.textContent = `${shown.length} of ${rows.length} models`;
+    const fixed = shown.filter((r) => !testable(r.model)).length;
     hidden.textContent = [
-      unknown && !f.unknown && `${unknown} hidden because a filtered value is unknown`,
-      dead && `${dead} hidden because NVIDIA lists them but they cannot be called`
-    ].filter(Boolean).join(", ");
-    const ids = shown.filter((r) => testable(r.model)).map((r) => r.model);
+      unknown && !f.unknown && `${unknown} hidden because a filtered value is unknown.`,
+      fixed && `${fixed} of these can only be downloaded, so there is nothing to test.`
+    ].filter(Boolean).join(" ");
+    gone.replaceChildren(...retiredLine(f.q));
+    const all = shown.filter((r) => testable(r.model)).map((r) => r.model);
+    const ids = all.filter((m) => !checkOf(m.id));
     const requests = ids.reduce((sum, m) => sum + (m.agentCandidate && m.callStyle === "chat" ? 2 : 1), 0);
-    testAll.textContent = `Test these ${ids.length}`;
+    testAll.textContent = all.length > 0 && ids.length === 0 ? "Testing…" : `Test these ${ids.length}`;
     testAll.title = status?.keySet ? `One request each, plus a tool call where it applies: at most ${requests} requests` : "Set NVIDIA_API_KEY and start the app again";
     testAll.disabled = !status?.keySet || ids.length === 0;
-    testAll.onclick = () => act(async () => { await api("test", { models: ids.map((m) => m.id), suite: "check" }); }, message);
+    testAll.onclick = () => locked(testAll, () => act(() => api("test", { models: ids.map((m) => m.id), suite: "check" }), message));
 
     const left = (status?.jobs ?? []).filter((j) => j.manual && isOpen(j)).length;
     batch = left === 0 ? 0 : Math.max(batch, left);
@@ -510,6 +548,7 @@ async function modelsPage({ query }) {
     figures,
     h("div", { className: "row bar" }, count, testAll, progress, h("span", { className: "gap" }), compareLink, refreshList),
     h("p", { className: "under" }, hidden, " ", message),
+    gone,
     h("div", { className: "scroll tall" }, h("table", { className: "models" }, h("thead", {}, head), body)),
     howToRead(rules.thresholds)
   ];
@@ -536,10 +575,18 @@ function keyFigures(rows, shown) {
   ];
 }
 
+/** Taken-down models whose name fits the search. */
+function retiredLine(query) {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = words.length === 0 ? [] : retired.filter((r) => words.every((w) => r.name.toLowerCase().includes(w)));
+  return found.length === 0 ? [] : [h("section", { className: "panel retired", "aria-label": "Taken down by NVIDIA" },
+    h("b", {}, "Taken down by NVIDIA"), h("ul", {}, found.map((r) => h("li", {}, h("code", {}, r.name), ` ended ${r.endedOn}`))))];
+}
+
 /** A name that is not in the catalogue may be one NVIDIA has taken down. It will say so itself. */
 function lookupLine(query, message) {
   const name = query.trim();
-  if (!/^[A-Za-z0-9][\w.-]*\/[A-Za-z0-9][\w.:-]*$/.test(name)) return null;
+  if (!/^[A-Za-z0-9][\w.-]*\/[A-Za-z0-9][\w.:-]*$/.test(name) || retired.some((r) => r.name === name)) return null;
   const answer = h("span");
   const button = h("button", {
     type: "button", disabled: !status?.keySet,
@@ -548,7 +595,7 @@ function lookupLine(query, message) {
       button.disabled = true;
       button.textContent = "Asking NVIDIA…";
       try {
-        const r = await api(`lookup?name=${encodeURIComponent(name)}`);
+        const r = await api("lookup", { name });
         answer.replaceChildren(r.state === "retired"
           ? `NVIDIA took ${r.name} down on ${r.endedOn}.`
           : r.state === "answers" ? `${r.name} still answers, although it is not in the catalogue.`
@@ -567,7 +614,7 @@ function lookupLine(query, message) {
 /** The best model that fits, in one line. `fitting` is ordered best first. */
 function bestPick(fitting) {
   const passed = fitting.filter((r) => r.verdict === "recommended" || r.verdict === "usable");
-  const ready = fitting.filter((r) => r.verdict === "not-enough-data" && r.model.stats.now?.outcome === "ok" && [null, "ok"].includes(r.model.stats.now.tool));
+  const ready = fitting.filter((r) => r.verdict === "not-enough-data" && r.model.stats.now?.outcome === "ok" && !isSlow(r.model) && [null, "ok"].includes(r.model.stats.now.tool));
   const list = passed.length ? passed : ready;
   if (list.length === 0) return [];
   const [first, ...rest] = list;
@@ -826,6 +873,7 @@ async function modelPage({ id }) {
     m.callStyle !== "address" && [h("h2", {}, `Time to first token, last ${days(kept)}`), latencyChart(d.heartbeats, kept)],
     chat && [h("h2", {}, "Claimed and measured"), claimsTable(d)],
     Object.keys(d.tasks).length > 0 && [h("h2", {}, `Tool-calling tasks, last ${days(kept)}`), taskTable(d.tasks)],
+    Object.keys(st.failures).length > 0 && [h("h2", {}, `Types of error, last ${days(kept)}`), failureChart(st.failures)],
     d.recentFailures.length > 0 && [h("h2", {}, "Latest problems"), h("div", { className: "scroll" }, h("table", {},
       h("thead", {}, h("tr", {}, ["When", "Test", "Result", "Detail"].map((t) => h("th", { scope: "col" }, t)))),
       h("tbody", {}, d.recentFailures.map((p) => h("tr", {}, h("td", {}, when(p.at)), h("td", {}, TASKS[p.task] ?? SUITE_NAMES[p.suite]),
@@ -886,6 +934,19 @@ function taskTable(tasks) {
     }))));
 }
 
+/** How often each thing went wrong. The numbers stand next to the bars, so it is its own table. */
+function failureChart(failures) {
+  const rows = Object.entries(failures).sort((a, b) => b[1] - a[1]);
+  const most = rows[0][1];
+  return h("div", { className: "panel" }, h("table", { className: "bars" },
+    h("thead", { className: "unseen" }, h("tr", {}, ["Error", "Times"].map((t) => h("th", { scope: "col" }, t)))),
+    h("tbody", {}, rows.map(([name, n]) => {
+      const bar = h("i");
+      bar.style.width = `${(n / most) * 100}%`;
+      return h("tr", {}, h("th", { scope: "row" }, OUTCOMES[name] ?? name), h("td", {}, h("div", {}, bar, h("span", {}, n))));
+    }))));
+}
+
 function codePanel(items) {
   const code = h("code");
   const copy = h("span");
@@ -942,7 +1003,7 @@ function dayStrip(heartbeats, kept) {
   label(kept * cellWidth - 1, "end", "today");
   const key2 = (color, name) => h("li", {}, (() => { const i = h("i"); i.style.background = color; return i; })(), name);
   return h("div", { className: "panel" }, svg,
-    h("ul", { className: "legend" }, key2("var(--good)", `${percent(t.good)} or more`), key2("var(--warning)", `${percent(t.usable)} or more`), key2("var(--critical)", "less"), h("li", {}, "outline: no test")),
+    h("ul", { className: "legend" }, key2("var(--good)", `${percent(t.good)} or more`), key2("var(--warn)", `${percent(t.usable)} or more`), key2("var(--bad)", "less"), h("li", {}, "outline: no test")),
     dataTable("Show as a table", ["Day", "Uptime"], entries.filter(([, d]) => d.total).reverse().map(([name, d]) => [name, text(d)])));
 }
 
@@ -1040,6 +1101,7 @@ async function poll() {
     if (refreshPage) await refreshPage(newResults);
     // Never redraw under the hands of somebody who has opened something.
     else if (!main.querySelector("details[open]")) await draw();
+    else showStates();
   }
 }
 

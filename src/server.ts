@@ -9,7 +9,7 @@ import { OURS, shorten } from "./errors.ts";
 import { canRunAutomatically, suitesFor } from "./monitor.ts";
 import type { Monitor } from "./monitor.ts";
 import type { NimClient } from "./nim.ts";
-import { ANY_PURPOSE, find, judgeAll, SORTS } from "./rules.ts";
+import { ANY_PURPOSE, find, judgeAll, loadRetired, SORTS } from "./rules.ts";
 import type { FindOptions, Rules, Sort } from "./rules.ts";
 import { changeSettings, INTERVALS, KEEP_DAYS, readSettings, requestsPerDay } from "./settings.ts";
 import { snippets } from "./snippets.ts";
@@ -53,6 +53,11 @@ function checkCaller(request: http.IncomingMessage, config: Config): void {
   if (!allowed.has(hostname(request.headers.host ?? ""))) throw new HttpError(403, "unknown host name");
   const origin = request.headers.origin;
   if (origin && origin !== `http://${request.headers.host}`) throw new HttpError(403, "requests from other websites are refused");
+  // Pictures and scripts of a foreign page send no origin, but the browser says where they come from.
+  const from = request.headers["sec-fetch-site"];
+  if (request.url?.startsWith("/api/") && from !== undefined && from !== "same-origin" && from !== "none") {
+    throw new HttpError(403, "requests from other websites are refused");
+  }
 }
 
 async function readJson(request: http.IncomingMessage): Promise<Record<string, unknown>> {
@@ -118,15 +123,23 @@ const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._:-]*$/;
  * Asks NVIDIA about a name that is not in the catalogue. A model that has been taken down answers
  * with the day its endpoint ended, so a search for it can say so instead of showing nothing.
  */
-async function lookup(app: App, raw: string) {
-  const name = raw.trim();
+async function lookup(app: App, raw: unknown) {
+  const name = String(raw ?? "").trim();
   if (!MODEL_NAME.test(name)) throw new HttpError(400, "give a name of the form publisher/model");
   if (!app.config.apiKey) throw new HttpError(409, "NVIDIA_API_KEY is not set");
   if (allViews(app.store).some((m) => m.id === name)) throw new HttpError(409, "this model is in the catalogue already");
   const r = await app.client.chat({ model: name, messages: [{ role: "user", content: "Hi" }], max_tokens: 1 });
   const endedOn = /end of life on\s+(\d{4}-\d{2}-\d{2})/i.exec(r.error)?.[1] ?? null;
+  if (endedOn) app.store.saveSetting("retired", { ...(app.store.setting("retired") ?? {}), [name]: endedOn });
   const state = endedOn ? "retired" : r.outcome === "unavailable" ? "unknown" : r.outcome === "ok" ? "answers" : "error";
   return { name, state, endedOn, httpStatus: r.httpStatus, detail: shorten(r.error) };
+}
+
+/** The names that came with the app, and those NVIDIA has answered for since. */
+function retired(app: App): Array<{ name: string; endedOn: string }> {
+  const listed = new Set(app.store.models().filter((m) => m.listed).map((m) => m.id));
+  const all = { ...loadRetired(), ...(app.store.setting("retired") as Record<string, string> | null) };
+  return Object.entries(all).filter(([name]) => !listed.has(name)).map(([name, endedOn]) => ({ name, endedOn })).sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /** Asked for every second while tests run, so it reads only what it needs. */
@@ -139,6 +152,8 @@ function status(app: App) {
     automatic: app.monitor.automatic,
     settings: readSettings(app.store),
     refreshing: app.monitor.refreshing,
+    /** An answer that starts later than this counts as a failure in an automatic check. */
+    slowMs: app.config.idleTimeoutMs,
     listed: app.store.models().filter((m) => m.listed).length,
     lastTestAt: latest[0]?.at ?? null,
     sources: app.store.sourceRuns(),
@@ -189,7 +204,8 @@ async function api(app: App, request: http.IncomingMessage, url: URL): Promise<u
     }
     case "GET /api/model": return modelDetail(app, url.searchParams.get("id") ?? "");
     case "GET /api/changes": return app.store.changes();
-    case "GET /api/lookup": return await lookup(app, url.searchParams.get("name") ?? "");
+    case "GET /api/retired": return retired(app);
+    case "POST /api/lookup": return await lookup(app, (await readJson(request)).name);
     case "GET /api/find": {
       const id = url.searchParams.get("preset") ?? app.rules.presets[0].id;
       const preset = app.rules.presets.find((p) => p.id === id);

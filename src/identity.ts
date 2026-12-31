@@ -52,31 +52,33 @@ export function matchByName<T>(ids: string[], entries: T[], nameOf: (entry: T) =
 }
 
 /**
- * What a model is for. NVIDIA's own labels decide where they are clear; otherwise the name does.
+ * What a model is for, read from its name, NVIDIA's labels and its description.
  * The order matters: the first match wins, so the narrow kinds come before the wide ones.
  */
 const KINDS: Array<[Kind, RegExp]> = [
-  ["rerank", /\brerank|reranking\b/],
-  ["embedding", /\bembed|embedding|nvclip|bge-|text-to-embedding\b/],
+  ["rerank", /\brerank/],
+  ["embedding", /\bembed|nvclip|\bbge-/],
   ["safety", /\bguard|content safety|jailbreak|topic-control|prompt injection|safety and moderation\b/],
   ["extraction", /\bpii|gliner|-parse|\bocr\b|table extraction|document parsing|entity extraction|optical character\b/],
   ["detection", /\bdetector|object detection|chart detection|table detection|forensics\b/],
-  ["translation", /\btranslat|machine translation|-nmt\b/],
-  ["decision", /\bdecision|decider|routing|scoring|classification\b/],
-  ["code-completion", /\bstarcoder\b/],
-  ["speech", /\basr\b|\btts\b|speech|transcri|voice|parakeet|conformer|riva|audio|lipsync|magpie|whisper|chatterbox|denois|dubbing/],
-  ["biology", /\bbiology|protein|drug discovery|\bdna\b|\brna\b|molecule|docking|folding|bionemo|chemistry|genom/],
-  ["video", /\bvideo|body pose|skeleton|eyecontact|relighting|animate|broadcast|speaker detection|world\b/],
-  ["image", /\bimage|text-to-3d|image-to-3d|diffusion|flux|trellis|hdri|lighting\b/],
+  ["translation", /\btext translation|machine translation|-translate-|-nmt\b/],
+  ["decision", /\bdecision|decider\b/],
+  ["code-completion", /\bstarcoder/],
+  ["video", /\blipsync|speaker-detection|body-pose|eyecontact|relighting\b/],
+  ["speech", /\basr\b|\btts\b|speech|transcri|voice|parakeet|conformer|audio|magpie|whisper|chatterbox|denois/],
+  ["biology", /\bbiology|protein|drug discovery|\bdna\b|\brna\b|molecul|docking|folding|bionemo|chemistry|genom/],
+  ["video", /\bvideo|animate\b/],
+  ["image", /\bimage|text-to-3d|diffusion|flux|trellis\b/],
   ["science", /\bweather|climate|quantum|calibration|route optimization|cuopt|tabular|relational|earth-2\b/]
 ];
 
 /**
- * The hosted list has no usable type field, so the name and NVIDIA's labels decide.
- * A model that is called with messages is a chat model, whatever its labels say.
+ * NVIDIA labels every model that people talk to as "chat", so that label decides. Without it the
+ * words do. A model called with messages is a chat model unless its words name a narrower task.
  */
-export function kindOf(id: string, hints: string[] = [], chatApi = false): Kind {
-  const text = [splitId(id).name, ...hints].join(" ").toLowerCase();
+export function kindOf(id: string, labels: string[] = [], about = "", chatApi = false): Kind {
+  if (labels.some((label) => label.toLowerCase() === "chat")) return "chat";
+  const text = [splitId(id).name, ...labels, about].join(" ").toLowerCase();
   const found = KINDS.find(([, pattern]) => pattern.test(text))?.[0];
   if (chatApi && (found === undefined || found === "image" || found === "video" || found === "science")) return "chat";
   return found ?? "chat";

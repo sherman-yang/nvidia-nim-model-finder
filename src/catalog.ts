@@ -19,7 +19,7 @@ export interface SiteCard {
 }
 
 export interface SiteApi {
-  /** The complete address of the first POST route, as NVIDIA writes it. */
+  /** The complete address, as NVIDIA writes it. */
   url: string;
   method: string;
   /** The model name to send, when the route takes one. */
@@ -71,15 +71,23 @@ export function parseCard(text: string, slug: string): SiteCard | null {
   return { publisher, name, title: f.title || slug, description: f.description ?? "", updated, text: body(text) };
 }
 
-export const NVIDIA_URL = /^https:\/\/[a-z0-9-]+\.api\.nvidia\.com\/[A-Za-z0-9._~/-]*$/;
+const NVIDIA_URL = /^https:\/\/[a-z0-9-]+\.api\.nvidia\.com\//;
+/** Harmless characters only: these addresses are called with the key and copied into a shell. */
+const PLAIN_URL = /^https?:\/\/[A-Za-z0-9.:-]+\/[A-Za-z0-9._~/-]*$/;
+
+/** An address that may be called and shown: NVIDIA's own, or one under the API address in use. */
+export const isApiAddress = (url: string, nimBase: string): boolean =>
+  PLAIN_URL.test(url) && (NVIDIA_URL.test(url) || url.startsWith(`${nimBase}/`));
 
 /**
- * Reads the OpenAPI page: the first route, the model name it expects, and NVIDIA's example.
- * Only an address that `allow` accepts is kept, so a tampered page cannot send a request elsewhere.
+ * Reads the OpenAPI page: the first route that takes a request, the model name it expects, and
+ * NVIDIA's example. Any other address is dropped, so a tampered page cannot send a request elsewhere.
  */
-export function parseApiReference(text: string, allow: (url: string) => boolean = (url) => NVIDIA_URL.test(url)): SiteApi | null {
-  const route = /^- (POST|GET) `(\S+?)`\s*$/m.exec(text);
-  if (!route || !allow(route[2])) return null;
+export function parseApiReference(page: string, nimBase: string): SiteApi | null {
+  const routes = [...page.matchAll(/^- (POST|GET) `(\S+?)`[^\S\n]*$/gm)];
+  const route = routes.find((r) => r[1] === "POST") ?? routes[0];
+  if (!route || !isApiAddress(route[2], nimBase)) return null;
+  const text = page.slice(route.index);
   const idInExample = /"model"\s*:\s*"([^"]+)"/.exec(text)?.[1];
   const idInSchema = /"model"\s*:\s*\{[^{}]*"default"\s*:\s*"([^"]+)"/.exec(text)?.[1];
   const modelId = [idInSchema, idInExample].find((id) => id && SAFE_ID.test(id)) ?? null;

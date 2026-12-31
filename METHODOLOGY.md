@@ -19,7 +19,7 @@ All figures use the period you choose on the page: the last 1, 3, 7, 14 or 30 da
 
 Only those you ask for. The Test button tests at once. Automatic tests cover the models you picked, at the intervals you chose, and only after you press Start.
 
-What can be tested follows the route NVIDIA documents for the model, not what kind of model it is.
+What can be tested follows the route NVIDIA documents for the model, not what kind of model it is. The kind comes from NVIDIA's own label "chat" where there is one, and otherwise from the name, the labels and the description.
 
 | Group | Availability | Tool calling | Capabilities and context |
 |---|---|---|---|
@@ -31,7 +31,7 @@ What can be tested follows the route NVIDIA documents for the model, not what ki
 
 The longer tests wait until the model has answered its latest check.
 
-An address check sends an empty request to the model's own address. A complaint about the missing fields proves that the address is there and takes the key, so it counts as a success; "out of service" and "not found" are answers too. The model itself is never run, so this costs no tokens and says nothing about the quality of its answers. Only a person can start one, and it never counts towards a rate or a verdict.
+An address check sends an empty request to the model's own address. A complaint about the missing fields proves that the address is there and takes the key, so it counts as a success; "out of service" and "not found" are answers too. Such a request is normally refused before the model runs, so this says nothing about the quality of its answers. Only a person can start one, and it never counts towards a rate or a verdict.
 
 ## Availability and speed
 
@@ -43,7 +43,7 @@ Chat models count from 1 to 50 with at most 512 tokens of output. Embedding mode
 
 ## The Test button
 
-It sends the availability question once and, if the model answers and claims tool calling, the task "Call one tool" once; for a model with its own address it sends the address check instead. The result appears under "Right now". It counts for the speed, but for no rate and no verdict. A test you start waits up to three minutes, because some models really are that slow, while an automatic check still counts 60 seconds as a failure. The model page can also start a full round of the other tests, and that round counts.
+It sends the availability question once and, if the model answers and claims tool calling, the task "Call one tool" once; for a model with its own address it sends the address check instead. The result appears under "Right now". It counts for the speed, but for no rate and no verdict. A test you start waits up to three minutes, because some models really are that slow, while an automatic check still counts 60 seconds as a failure. An answer that came later than that is marked "Slow". The model page can also start a full round of the other tests, and that round counts.
 
 ## Tool calling
 
@@ -101,6 +101,8 @@ The backups come from other publishers if possible, because models of one publis
 | Context window | usually 1 or 2, at most 36 and one long input |
 
 At the standard intervals one agent model takes 48 requests a day for availability, 22 for tool calling and at most 2 for the weekly tests. The page adds this up for the models you picked. A repeated request adds to these numbers.
+
+Every request with your key waits in one queue: automatic tests, the Test buttons, the command line and the reading of NVIDIA's lists. The queue lets at most 39 requests start in any 60 seconds, so more tests at once only take longer. It cannot see other programs that use the same key.
 
 ## Limits of the method
 

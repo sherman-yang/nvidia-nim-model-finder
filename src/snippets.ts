@@ -21,6 +21,23 @@ function exampleBody(model: ModelView): string | null {
 
 const indent = (text: string, spaces: number): string => text.split("\n").join(`\n${" ".repeat(spaces)}`);
 
+/** One word for the shell, whatever the text contains. */
+const shellQuote = (text: string): string => `'${text.replaceAll("'", "'\\''")}'`;
+
+/** JSON writes true, false and null; Python writes True, False and None. */
+function python(value: unknown, depth = 0): string {
+  const open = "    ".repeat(depth + 1);
+  const close = "    ".repeat(depth);
+  if (value === null) return "None";
+  if (typeof value === "boolean") return value ? "True" : "False";
+  if (Array.isArray(value)) return value.length === 0 ? "[]" : `[\n${value.map((v) => `${open}${python(v, depth + 1)},\n`).join("")}${close}]`;
+  if (typeof value === "object") {
+    const entries = Object.entries(value);
+    return entries.length === 0 ? "{}" : `{\n${entries.map(([k, v]) => `${open}${JSON.stringify(k)}: ${python(v, depth + 1)},\n`).join("")}${close}}`;
+  }
+  return JSON.stringify(value);
+}
+
 /** For a model with its own address: NVIDIA's documented route and example request. */
 function ownAddress(model: ModelView): Snippet[] {
   const { url, method } = model.endpoint!;
@@ -28,24 +45,24 @@ function ownAddress(model: ModelView): Snippet[] {
   const note = body ? "" : `# Fill in the request: ${model.cardUrl}\n`;
   const json = body ?? "{}";
   if (method !== "POST") {
-    return [{ id: "curl", title: "cURL", code: `curl ${url} \\\n  -H "Authorization: Bearer $NVIDIA_API_KEY"` }];
+    return [{ id: "curl", title: "cURL", code: `curl ${shellQuote(url)} \\\n  -H "Authorization: Bearer $NVIDIA_API_KEY"` }];
   }
   return [
     {
       id: "curl", title: "cURL",
-      code: `${note}curl ${url} \\
+      code: `${note}curl ${shellQuote(url)} \\
   -H "Authorization: Bearer $NVIDIA_API_KEY" \\
   -H "Content-Type: application/json" \\
-  -d '${json}'`
+  -d ${shellQuote(json)}`
     },
     {
       id: "python", title: "Python",
       code: `${note}import os, requests
 
 response = requests.post(
-    "${url}",
+    ${JSON.stringify(url)},
     headers={"Authorization": f"Bearer {os.environ['NVIDIA_API_KEY']}"},
-    json=${indent(json, 4)},
+    json=${indent(python(JSON.parse(json)), 4)},
     timeout=300,
 )
 response.raise_for_status()
@@ -53,7 +70,7 @@ print(response.json())`
     },
     {
       id: "javascript", title: "JavaScript",
-      code: `${note.replace("#", "//")}const response = await fetch("${url}", {
+      code: `${note.replace("#", "//")}const response = await fetch(${JSON.stringify(url)}, {
   method: "POST",
   headers: {
     Authorization: \`Bearer \${process.env.NVIDIA_API_KEY}\`,

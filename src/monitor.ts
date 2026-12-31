@@ -82,7 +82,7 @@ export class Monitor {
   }
 
   refresh(): Promise<RefreshResult[]> {
-    this.#refreshing ??= refresh(this.#store, this.#config).finally(() => {
+    this.#refreshing ??= refresh(this.#store, this.#config, () => this.#client.reserve()).finally(() => {
       this.#refreshing = null;
     });
     return this.#refreshing;
@@ -148,10 +148,10 @@ export class Monitor {
   }
 
   async tick(now = Date.now()): Promise<void> {
-    const list = this.#store.sourceRuns().find((s) => s.source === "nvidia-list");
-    // After a failure try again every 15 minutes, not every minute.
-    const wait = list?.ok === false ? 15 * MINUTE : this.#config.refreshHours * 60 * MINUTE;
-    if (!list || now - Date.parse(list.at) >= wait) await this.refresh();
+    // Both name models, so a failure of either is worth an early second try, but not every minute.
+    const lists = this.#store.sourceRuns().filter((s) => s.source === "nvidia-list" || s.source === "nvidia-site");
+    const wait = lists.some((s) => !s.ok) ? 15 * MINUTE : this.#config.refreshHours * 60 * MINUTE;
+    if (lists.length < 2 || lists.some((s) => now - Date.parse(s.at) >= wait)) await this.refresh();
     if (now - this.#cleanedAt >= 60 * MINUTE) this.cleanUp(now);
     if (this.#automatic) this.#queueDue(now);
   }

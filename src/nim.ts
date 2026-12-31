@@ -1,4 +1,5 @@
 // Streaming client for the hosted OpenAI-compatible API. Every request passes the limiter.
+import { isApiAddress } from "./catalog.ts";
 import { classifyAddress, classifyHttpError, shorten } from "./errors.ts";
 import type { Outcome } from "./errors.ts";
 import type { Limiter } from "./limiter.ts";
@@ -148,6 +149,11 @@ export class NimClient {
     return this.#o.apiKey !== "";
   }
 
+  /** Waits for a place in the shared queue, for a request that is sent elsewhere in the app. */
+  reserve(): Promise<void> {
+    return this.#o.limiter.reserve();
+  }
+
   /** The same client for one job that can be stopped between two requests. */
   forJob(stopped: () => boolean, patch: Partial<NimClientOptions> = {}): NimClient {
     return new NimClient({ ...this.#o, ...patch, stopped });
@@ -158,11 +164,11 @@ export class NimClient {
   }
 
   /**
-   * Asks a model's own address whether it is there, with an empty request. The model itself is
-   * never run, so this costs no tokens. Only NVIDIA's own addresses are called.
+   * Asks a model's own address whether it is there, with an empty request, which is normally
+   * refused before the model runs. Only NVIDIA's own addresses are called.
    */
   probe(url: string, method: string, { idleTimeoutMs = this.#o.idleTimeoutMs } = {}): Promise<ChatResult> {
-    if (!/^https:\/\/[a-z0-9-]+\.api\.nvidia\.com\/[A-Za-z0-9._~/-]*$/.test(url) && !url.startsWith(`${this.#o.baseUrl}/`)) {
+    if (!isApiAddress(url, this.#o.baseUrl)) {
       return Promise.reject(new Error("this is not an address of NVIDIA's API"));
     }
     return this.#paced(async () => {
@@ -186,7 +192,7 @@ export class NimClient {
         const text = (await response.text()).slice(0, 4000);
         const outcome = classifyAddress(response.status, text);
         const result = { ...blank, outcome, httpStatus: response.status, totalMs: Math.round(performance.now() - startedAt), error: outcome === "ok" ? "" : text };
-        return { result, retryMs: response.status === 429 ? Number(response.headers.get("retry-after")) * 1000 || null : null };
+        return { result, retryMs: response.status === 429 ? retryAfterMs(response.headers.get("retry-after")) : null };
       } catch (error) {
         const name = (error as Error).name;
         return {
@@ -223,6 +229,7 @@ export class NimClient {
     };
     let httpStatus: number | null = null;
     let timedOut = "";
+    let endedAt: number | null = null;
     const stop = (why: string) => {
       timedOut ||= why;
       controller.abort();
@@ -239,7 +246,7 @@ export class NimClient {
         outcome,
         httpStatus,
         ttftMs: state.firstAt === null ? null : Math.round(state.firstAt - startedAt),
-        totalMs: Math.round(performance.now() - startedAt),
+        totalMs: Math.round((endedAt ?? performance.now()) - startedAt),
         content: state.content,
         reasoning: state.reasoning,
         toolCalls: [...state.calls.entries()].sort((a, b) => a[0] - b[0]).map(([, call]) => call),
@@ -283,6 +290,7 @@ export class NimClient {
       }
       return finish("ok");
     } catch (error) {
+      endedAt = performance.now();
       if (timedOut) return finish("timeout", timedOut);
       const cause = (error as { cause?: { code?: string } }).cause?.code;
       const text = shorten(`${(error as Error).message}${cause ? ` (${cause})` : ""}`);
@@ -336,6 +344,7 @@ export class NimClient {
   }
 
   async #hostReachable(): Promise<boolean> {
+    await this.reserve();
     try {
       const response = await fetch(`${this.#o.baseUrl}/models`, { signal: AbortSignal.timeout(10_000) });
       await response.body?.cancel();

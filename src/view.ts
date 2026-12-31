@@ -39,6 +39,8 @@ export interface ModelView {
   onApiList: boolean;
   title: string;
   description: string;
+  /** NVIDIA's own subject tags, without those that only name hardware or an offer. */
+  topics: string[];
   downloadable: boolean;
   partnerEndpoint: boolean;
   /** The day NVIDIA names for the end of this endpoint, when it names one. */
@@ -80,6 +82,13 @@ export interface ModelView {
     /** The newest check, automatic or started by a person. `tool` is the outcome of its tool call, if it made one. */
     now: { at: string; outcome: string; ttftMs: number | null; tool: string | null; detail: string } | null;
   };
+}
+
+const NO_TOPIC = /endpoint$|^download available$|^(nvidia )?nim$|^run-on-rtx$|^dgx |^rtx |^(a|b|h|l|t|gb|gh)\d+/i;
+
+/** Tags are written by hand, so "Biology" and "biology" are one topic. */
+function topicsOf(labels: string[]): string[] {
+  return [...new Set(labels.filter((l) => !NO_TOPIC.test(l)).map((l) => l.toLowerCase()))].sort();
 }
 
 export type CallStyle = "chat" | "embed" | "address" | "none";
@@ -190,6 +199,7 @@ export function buildView(m: ModelRecord, facts: Fact[], measurements: Measureme
     onApiList: fact<boolean>("onApiList") === true,
     title: fact<string>("title") ?? m.name,
     description: fact<string>("description") ?? "",
+    topics: topicsOf(fact<string[]>("labels") ?? []),
     downloadable: fact<boolean>("downloadable") === true,
     partnerEndpoint: fact<boolean>("partnerEndpoint") === true,
     deprecatedAt,

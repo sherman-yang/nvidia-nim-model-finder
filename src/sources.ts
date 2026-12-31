@@ -1,9 +1,9 @@
 // Where the claimed values come from. Each source is read completely or not used at all,
 // and a failing source leaves its earlier values, with their dates, in place.
 import type { Config } from "./config.ts";
-import type { Access, Kind, Source, Store } from "./db.ts";
+import type { Access, Source, Store } from "./db.ts";
 import { contextFromCard, inputsFromCard, licenseFromCard } from "./card.ts";
-import { NVIDIA_URL, parseApiReference, parseCard, parseIndex, SAFE_NAME } from "./catalog.ts";
+import { parseApiReference, parseCard, parseIndex, SAFE_NAME } from "./catalog.ts";
 import type { SiteApi } from "./catalog.ts";
 import { shorten } from "./errors.ts";
 import { kindOf, matchByName, splitId, squash } from "./identity.ts";
@@ -54,7 +54,8 @@ async function mapLimited<T, R>(items: T[], limit: number, work: (item: T) => Pr
 /** Names are put into example commands that people copy, so only harmless characters are accepted. */
 const VALID_ID = /^[A-Za-z0-9._:/-]+$/;
 
-async function nvidiaList(config: Config): Promise<Array<Json & { id: string }>> {
+async function nvidiaList(config: Config, turn: Turn): Promise<Array<Json & { id: string }>> {
+  await turn();
   const body = (await (await get(`${config.nimBase}/models`, config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {})).json()) as Json;
   const list = Array.isArray(body.data) ? body.data.filter((m: Json) => typeof m?.id === "string" && VALID_ID.test(m.id)) : [];
   // An empty list would mark every model as removed. That is never a plausible answer.
@@ -109,7 +110,7 @@ async function readSite(config: Config): Promise<SiteModel[]> {
       updated: card.updated,
       cardText: card.text,
       // No API reference means NVIDIA offers no web address for it here.
-      api: reference ? parseApiReference(reference, (u) => NVIDIA_URL.test(u) || u.startsWith(`${config.nimBase}/`)) : null
+      api: reference ? parseApiReference(reference, config.nimBase) : null
     };
   });
   return models.filter((m): m is SiteModel => m !== null);
@@ -236,22 +237,24 @@ async function nvidiaCards(config: Config, merged: Merged[]): Promise<Facts> {
  * NVIDIA's own list of the functions behind the models, with the state of each. Reading it
  * sends nothing to a model, so every model gets a state without being tested.
  */
-async function nvcfStatus(config: Config, merged: Merged[]): Promise<Facts> {
+async function nvcfStatus(config: Config, merged: Merged[], turn: Turn): Promise<Facts> {
+  await turn();
   const body = (await (await get(`${config.nvcfBase}/nvcf/functions`, { Authorization: `Bearer ${config.apiKey}` })).json()) as Json;
   const functions: Json[] = Array.isArray(body.functions) ? body.functions.filter((f: Json) => typeof f?.name === "string" && typeof f?.status === "string") : [];
   if (functions.length === 0) throw new Error("the function list is empty");
   // One model can have several functions; the best state is the one that counts.
   const RANK: Record<string, number> = { ACTIVE: 4, DEPLOYING: 3, DEGRADING: 2, DEGRADED: 1, INACTIVE: 0, ERROR: 0 };
-  // NVIDIA names these functions after the model with an "ai-" in front: ai-flux_2-klein-4b.
-  const key = (name: string) => squash(name.replace(/^ai[-_]/, ""));
   const best = new Map<string, Json>();
   for (const f of functions) {
-    const old = best.get(key(f.name));
-    if (!old || (RANK[f.status] ?? 0) > (RANK[old.status] ?? 0)) best.set(key(f.name), f);
+    // Most functions are named after the model with a team name in front: ai-flux_2-klein-4b, ai4m-body-pose.
+    for (const key of new Set([squash(f.name), squash(f.name.replace(/^(ai|ai4m|kumo)[-_]/, ""))])) {
+      const old = best.get(key);
+      if (!old || (RANK[f.status] ?? 0) > (RANK[old.status] ?? 0)) best.set(key, f);
+    }
   }
   const facts: Facts = new Map();
   for (const m of merged) {
-    const hit = (m.slug ? best.get(key(m.slug)) : undefined) ?? best.get(key(m.name));
+    const hit = (m.slug ? best.get(squash(m.slug)) : undefined) ?? best.get(squash(m.name));
     if (hit) facts.set(m.id, { runtimeStatus: hit.status, runtimeName: hit.name });
   }
   return facts;
@@ -334,8 +337,11 @@ function knownFrom(store: Store, source: Source): Set<string> {
   return new Set(store.facts().filter((f) => f.source === source).map((f) => f.modelId));
 }
 
+/** Waits until the shared queue allows one more request with the key. */
+type Turn = () => Promise<void>;
+
 /** Reads every source. The lists come first, because the others are matched to them. */
-export async function refresh(store: Store, config: Config): Promise<RefreshResult[]> {
+export async function refresh(store: Store, config: Config, turn: Turn = async () => {}): Promise<RefreshResult[]> {
   const results: RefreshResult[] = [];
   const note = (source: Source, ok: boolean, count: number, detail: string, at = new Date().toISOString()) => {
     store.noteSourceRun({ source, at, ok, count, detail });
@@ -343,9 +349,13 @@ export async function refresh(store: Store, config: Config): Promise<RefreshResu
   };
 
   const [list, site] = await Promise.all([
-    nvidiaList(config).then((value) => ({ value, error: "" }), (error: Error) => ({ value: [] as Array<Json & { id: string }>, error: shorten(error.message) })),
+    nvidiaList(config, turn).then((value) => ({ value, error: "" }), (error: Error) => ({ value: [] as Array<Json & { id: string }>, error: shorten(error.message) })),
     readSite(config).then((value) => ({ value, error: "" }), (error: Error) => ({ value: [] as SiteModel[], error: shorten(error.message) }))
   ]);
+  // Only a source that was read before can bring news. Its first reading is a starting point.
+  const readBefore = new Set(store.sourceRuns().filter((s) => s.lastOkAt).map((s) => s.source));
+  // Without the model pages a kind would be judged from less than last time, so it stays as it is.
+  const settled = new Set(site.error ? store.models().filter((m) => m.access !== "unknown").map((m) => m.id) : []);
   note("nvidia-list", list.error === "", list.value.length, list.error);
   note("nvidia-site", site.error === "", site.value.length, site.error);
   if (list.error && site.error) return results;
@@ -358,7 +368,11 @@ export async function refresh(store: Store, config: Config): Promise<RefreshResu
   const all: Merged[] = [...merged, ...kept.filter((m) => !have.has(m.id)).map((m) => ({ id: m.id, publisher: m.publisher, name: m.name, slug: null, access: m.access, site: null }))];
 
   const at = new Date().toISOString();
-  store.syncModels(all.map((m) => ({ id: m.id, publisher: m.publisher, name: m.name })), at);
+  const news = new Set([
+    ...(readBefore.has("nvidia-list") ? list.value.map((m) => m.id) : []),
+    ...(readBefore.has("nvidia-site") ? merged.filter((m) => m.site).map((m) => m.id) : [])
+  ]);
+  store.syncModels(all.map((m) => ({ id: m.id, publisher: m.publisher, name: m.name })), at, news);
   if (!list.error) store.syncFacts("nvidia-list", listFacts(list.value), at, WATCHED);
   if (!site.error) store.syncFacts("nvidia-site", siteFacts(merged), at, WATCHED);
 
@@ -375,9 +389,8 @@ export async function refresh(store: Store, config: Config): Promise<RefreshResu
     for (const f of store.facts()) if (f.source === "nvidia-card" && f.field === "labels") labels.set(f.modelId, f.value as string[]);
   }
   for (const m of all) {
-    const site = m.site;
-    const hints = [...(labels.get(m.id) ?? []), site?.title ?? "", site?.description ?? ""];
-    store.setShape(m.id, kindOf(m.id, hints, m.access === "api") as Kind, m.access);
+    if (settled.has(m.id)) continue;
+    store.setShape(m.id, kindOf(m.id, labels.get(m.id), `${m.site?.title ?? ""} ${m.site?.description ?? ""}`, m.access === "api"), m.access);
   }
 
   const ids = store.models().filter((m) => m.listed).map((m) => m.id);
@@ -385,7 +398,7 @@ export async function refresh(store: Store, config: Config): Promise<RefreshResu
     ["models.dev", () => modelsDev(config, ids)],
     ["epoch", () => epoch(config, ids)]
   ];
-  if (config.apiKey) others.push(["nvidia-status", () => nvcfStatus(config, all)]);
+  if (config.apiKey) others.push(["nvidia-status", () => nvcfStatus(config, all, turn)]);
   if (config.artificialAnalysisKey) others.push(["artificial-analysis", () => artificialAnalysis(config, ids)]);
 
   await Promise.all(others.map(async ([source, read]) => {

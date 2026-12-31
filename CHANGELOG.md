@@ -5,7 +5,7 @@
 ## 2.0.0 (not released yet)
 
 - Every model in NVIDIA's catalogue, read from its pages for machines, with how each one is called and what NVIDIA's own service list says about it
-- An address check for models that are not called with messages, and a lookup that asks NVIDIA when a model was taken down
+- An address check for models that are not called with messages, and the end date of models that NVIDIA has taken down
 - One table with filters for everything the app knows, seven presets, and sorting by every column
 - A Test button for each model and for all models that the filters show, with progress and Stop
 - Automatic availability, speed, tool-calling and multi-step tests for the models and intervals you choose, off after every start

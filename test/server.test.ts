@@ -12,6 +12,7 @@ import { createServer } from "../src/server.ts";
 import { readSettings } from "../src/settings.ts";
 import { fail, fakeNim, good } from "./fake.ts";
 import type { Behaviour, Fake } from "./fake.ts";
+import { sse, delta } from "./fake.ts";
 
 interface Running { port: number; monitor: Monitor; store: Store; fake: Fake }
 
@@ -242,6 +243,56 @@ test("a removed model disappears at once and its data a day later", () => {
     assert.deepEqual(store.models().map((m) => [m.id, m.listed]), [["x/chat", true]]);
   }, { models });
 });
+
+test("asks NVIDIA about a name that is gone, and remembers the day", () => run(async ({ port, fake, store }) => {
+  const ask = (name: string) => post(port, "/api/lookup", { name });
+  const chats = () => fake.requests.filter((r) => r.path === "/v1/chat/completions").length;
+  assert.deepEqual((({ state, endedOn }) => [state, endedOn])((await ask("old/one")).json), ["retired", "2026-09-14"]);
+  assert.equal((await ask("never/heard-of")).json.state, "unknown");
+  assert.equal((await ask("x/hidden")).json.state, "answers");
+  assert.equal((await ask("no slash")).status, 400);
+  const sent = chats();
+
+  assert.equal((await request(port, "/api/lookup?name=old/one")).status, 404, "a plain link asks nothing");
+  for (const site of ["cross-site", "same-site"]) assert.equal((await request(port, "/api/status", { headers: { "Sec-Fetch-Site": site } })).status, 403, site);
+  assert.equal((await request(port, "/", { headers: { "Sec-Fetch-Site": "cross-site" } })).status, 200, "a link to the page itself works");
+  assert.equal(chats(), sent);
+
+  const names = async () => (await request(port, "/api/retired")).json.map((r: { name: string }) => r.name);
+  assert.ok((await names()).includes("old/one"));
+  assert.ok((await names()).includes("deepseek-ai/deepseek-v4-pro"), "names that came with the app");
+  store.syncModels([{ id: "old/one", publisher: "old", name: "one" }], new Date().toISOString());
+  assert.ok(!(await names()).includes("old/one"), "a model that is offered again is not called retired");
+}, {
+  models: {
+    "old/one": (_b, res) => fail(res, 410, "The model 'old/one' has reached its end of life on 2026-09-14T08:00:00Z and is no longer available."),
+    "x/hidden": (_b, res) => sse(res, [delta({ content: "Hi" }, "stop")])
+  }
+}));
+
+test("a model with its own address gets an address check that counts for nothing", () => run(async ({ port, monitor, store, fake }) => {
+  const at = new Date().toISOString();
+  store.syncModels([{ id: "x/own", publisher: "x", name: "own" }, { id: "x/file", publisher: "x", name: "file" }], at);
+  store.setShape("x/own", "biology", "endpoint");
+  store.setShape("x/file", "biology", "none");
+  store.syncFacts("nvidia-site", new Map([["x/own", { endpointUrl: `${fake.base}/v1/own/run`, endpointMethod: "POST" }]]), at, new Set());
+  assert.equal((await post(port, "/api/test", { models: ["x/own"], suite: "check" })).status, 200);
+  assert.equal((await post(port, "/api/test", { models: ["x/file"], suite: "check" })).status, 400, "a download has nothing to test");
+  await monitor.whenIdle();
+  const { model, heartbeats } = (await request(port, "/api/model?id=x/own")).json;
+  assert.deepEqual([model.stats.now.outcome, model.stats.uptime.total, heartbeats.length], ["unavailable", 0, 1]);
+  assert.deepEqual(fake.requests.filter((r) => r.path === "/v1/own/run").map((r) => r.body), [{}]);
+}));
+
+test("a list that could not be read is tried again after 15 minutes", () => run(async ({ monitor, fake }) => {
+  const reads = () => fake.requests.filter((r) => r.path === "/models.md").length;
+  await monitor.tick();
+  assert.equal(reads(), 1);
+  await monitor.tick(Date.now() + 5 * 60_000);
+  assert.equal(reads(), 1);
+  await monitor.tick(Date.now() + 16 * 60_000);
+  assert.equal(reads(), 2);
+}));
 
 test("the table judges every kind of model for one purpose", () => run(async ({ port, monitor }) => {
   await monitor.tick();

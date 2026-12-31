@@ -151,10 +151,10 @@ export class Store implements Pace {
   }
 
   /**
-   * Replaces the list of offered models and notes what came and went.
-   * The very first list is the starting point, not a change.
+   * Replaces the list of offered models and notes what came and went. `news` names the models
+   * whose arrival is worth a note; without it, every one after the very first list is.
    */
-  syncModels(list: Array<{ id: string; publisher: string; name: string }>, at: string): void {
+  syncModels(list: Array<{ id: string; publisher: string; name: string }>, at: string, news?: ReadonlySet<string>): void {
     this.transaction(() => {
       const known = new Map(this.models().map((m) => [m.id, m]));
       const first = known.size === 0;
@@ -168,7 +168,7 @@ export class Store implements Pace {
         const old = known.get(m.id);
         if (!old) {
           insert.run(m.id, m.publisher, m.name, at, at);
-          if (!first) this.#change({ at, modelId: m.id, type: "added", field: "", source: "nvidia-list", oldValue: null, newValue: null });
+          if (news ? news.has(m.id) : !first) this.#change({ at, modelId: m.id, type: "added", field: "", source: "nvidia-list", oldValue: null, newValue: null });
         } else {
           seen.run(at, m.id);
           if (!old.listed) this.#change({ at, modelId: m.id, type: "returned", field: "", source: "nvidia-list", oldValue: null, newValue: null });
@@ -199,6 +199,7 @@ export class Store implements Pace {
   /**
    * Replaces everything one source says. Call it only after the source answered completely:
    * a value that is missing now is really gone. `watch` names the fields whose changes are news.
+   * A field that the source does not mention at all, not even as null, is no news either.
    */
   syncFacts(source: Source, values: Map<string, Record<string, unknown>>, at: string, watch: ReadonlySet<string>): void {
     this.transaction(() => {
@@ -217,6 +218,7 @@ export class Store implements Pace {
         }
         if (!before) continue;
         for (const field of watch) {
+          if (!(field in fields)) continue;
           const a = before.get(field) ?? null;
           const b = fields[field] ?? null;
           if (!same(a, b)) this.#change({ at, modelId, type: "claim", field, source, oldValue: a, newValue: b });

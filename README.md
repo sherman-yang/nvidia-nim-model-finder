@@ -12,9 +12,9 @@ It runs on your computer. It is made for people who choose models for AI agents,
 
 ## Features
 
-- **Filters.** Presets for coding agents, tool-calling agents, long documents, images, data extraction, fast chat and embeddings, and filters for everything the app knows. They can be combined, and the page address keeps them.
-- **The whole catalogue.** Every model NVIDIA publishes, read from its own pages: the ones on the shared API, the ones with an address of their own, and the ones you can only download. Each one says which it is.
-- **Test now.** Every row has a Test button, and one button tests all models that the filters show. A model with its own address is checked at that address, without being run.
+- **Filters.** Presets for coding agents, tool-calling agents, long documents, images, data extraction, fast chat and embeddings, and filters for everything the app knows. They can be combined, and the page address keeps them. The page starts with every model; "Clear all filters, show only chat model" leaves the models you can talk to.
+- **The whole catalogue.** Every model NVIDIA publishes, read from its own pages: the ones on the shared API, the ones with an address of their own, and the ones you can only download. Each one says which it is. A search for a model that NVIDIA has taken down shows the day it ended.
+- **Test now.** Every row has a Test button, and one button tests all models that the filters show. A button says "In line" or "Testing…" and stays locked while its model is being checked. A model with its own address is checked at that address, with an empty request.
 - **Automatic tests, if you want them.** You pick the models and the intervals, and you start and stop them. They are off after every start.
 - **Clear verdicts.** Recommended, Usable with limits, Avoid or Not enough data, always with the reasons. There is no mystery total score.
 - **Reliability for agents.** Uptime, correct tool calls, finished multi-step tasks, and what went wrong.
@@ -95,7 +95,7 @@ As long as you choose on the page: 1, 3, 7, 14 or 30 days, 7 at first. Every fig
 
 ### Why is a listed model marked "Avoid" right away?
 
-NVIDIA's list also names models that cannot be called. On 2026-12-31 a request to `gemma-3-12b-it`, for example, was answered with "not found" for the account. Such a model is no use, whatever its card says, so the page hides it and says how many are hidden.
+NVIDIA's list also names models that cannot be called. On 2026-12-31 a request to `gemma-3-12b-it`, for example, was answered with "not found" for the account. Such a model is no use, whatever its card says, so it is marked "Cannot be called". The filter "Hide models that cannot be called" leaves such models out.
 
 ### Where does the intelligence score come from?
 
@@ -136,7 +136,7 @@ Models, intervals and the time to keep results are chosen on the page. Everythin
 | `MAX_429_RETRIES` | `2` | Repeats after "too many requests" |
 | `BACKOFF_429_MS` | `10000` | First pause after "too many requests"; it doubles |
 
-The rules of the verdicts are in [rules/presets.json](rules/presets.json). Change a limit or add a preset there.
+The rules of the verdicts are in [rules/presets.json](rules/presets.json). Change a limit or add a preset there. The models that NVIDIA has taken down are in [rules/retired.json](rules/retired.json), with the day NVIDIA named when it was asked.
 
 ## What does not work
 

@@ -145,6 +145,41 @@ test("notes what came, went and changed, and survives a failing source", async (
   store.close();
 });
 
+test("a source read for the first time brings no news, and a failing catalogue changes no kind", async () => {
+  const content = files([GLM]);
+  const { fake, config, store } = await setup(content);
+  const index = content["/models.md"];
+  delete content["/models.md"];
+  await refresh(store, config);
+  assert.equal(store.models().length, 1);
+  content["/models.md"] = index;
+  await refresh(store, config);
+  assert.equal(store.models().length, 2);
+  assert.deepEqual(store.changes(), [], "the model was there before, only our source is new");
+  const kinds = store.models().map((m) => [m.id, m.kind, m.access]);
+  delete content["/models.md"];
+  await refresh(store, config);
+  assert.deepEqual(store.models().map((m) => [m.id, m.kind, m.access]), kinds);
+  await fake.close();
+  store.close();
+});
+
+test("the state of a service is matched to its model, whatever prefix it has", async () => {
+  const fn = (name: string, status: string) => ({ name, status });
+  const { fake, config, store } = await setup({
+    ...files([GLM, { id: "x/ai-thing" }, { id: "y/thing" }]),
+    "/nvcf/nvcf/functions": { functions: [fn("ai-glm-5-3-flash", "DEGRADED"), fn("ai-glm-5-3-flash", "ACTIVE"), fn("kumo-rfd4-proteina", "INACTIVE"), fn("ai-thing", "ERROR"), fn("shadow-y-thing", "ACTIVE")] }
+  }, { NVIDIA_API_KEY: "k", NVCF_BASE: "" });
+  let turns = 0;
+  await refresh(store, { ...config, nvcfBase: `${fake.base}/nvcf` }, async () => { turns += 1; });
+  assert.equal(turns, 2, "both requests with the key wait for their turn");
+  await fake.close();
+  assert.deepEqual(Object.fromEntries(allViews(store).map((m) => [m.id, m.runtimeStatus])), {
+    [GLM.id]: "ACTIVE", "nvidia/rfd4-proteina": "INACTIVE", "x/ai-thing": "ERROR", "y/thing": "ERROR"
+  });
+  store.close();
+});
+
 test("skips names that could smuggle a command into the examples", async () => {
   const bad = ["x/a'; echo INJECTED; echo '", 'x/b"', "x/$(id)", "x/`id`", "x/a b", "x/a\nb", "x/a\n", "x/a\\", ""].map((id) => ({ id }));
   const good = await setup(files([...bad, GLM]));
@@ -172,6 +207,12 @@ test("sorts models into kinds by name", () => {
   assert.equal(kindOf("nvidia/llama-3.1-nemotron-safety-guard-8b-v3"), "safety");
   assert.equal(kindOf("perplexity-ai/pplx-decider-v1.3"), "decision");
   assert.equal(kindOf("moonshotai/kimi-k3.1-pro"), "chat");
+  assert.equal(kindOf("nvidia/nemotron-3-nano-omni", ["chat", "PII"], "understands speech"), "chat", "NVIDIA's chat label decides");
+  assert.equal(kindOf("nvidia/nvidia-cuopt", ["Route Optimization"], "World-record accuracy"), "science");
+  assert.equal(kindOf("nvidia/kumo-tabular", ["Tabular Models"], "classification and regression over tables"), "science");
+  assert.equal(kindOf("nvidia/lipsync", ["translation", "dubbing"], "syncs lips in a video to input audio"), "video");
+  assert.equal(kindOf("nvidia/nemotron-transcribe", ["Automatic Speech Translation"], "speech transcription and speech translation"), "speech");
+  assert.equal(kindOf("nvidia/riva-translate-1_6b", ["Text Translation"]), "translation");
 });
 
 test("reads limits from the wordings of real cards", () => {

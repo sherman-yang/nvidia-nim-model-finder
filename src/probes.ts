@@ -75,7 +75,7 @@ export async function embeddingHeartbeat(t: Tester, modelId: string, suite: "hea
 
 /**
  * For a model that is not called with messages: asks its own address, with an empty request, whether
- * it is there and takes our key. The model is not run, so this proves nothing about its answers.
+ * it is there and takes our key. This proves nothing about the answers of the model.
  */
 export async function addressTest(t: Tester, modelId: string, endpoint: { url: string; method: string }): Promise<string> {
   const r = await t.client.probe(endpoint.url, endpoint.method);

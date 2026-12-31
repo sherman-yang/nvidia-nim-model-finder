@@ -68,6 +68,11 @@ export function loadRules(file = path.join(ROOT, "rules", "presets.json")): Rule
   return JSON.parse(fs.readFileSync(file, "utf8")) as Rules;
 }
 
+/** Models that NVIDIA has taken down, with the day it named when it was asked. */
+export function loadRetired(file = path.join(ROOT, "rules", "retired.json")): Record<string, string> {
+  return JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, string>;
+}
+
 export const percent = (value: number): string => {
   const shown = Math.floor(value * 1000) / 10;
   return `${Number.isInteger(shown) ? shown : shown.toFixed(1)}%`;

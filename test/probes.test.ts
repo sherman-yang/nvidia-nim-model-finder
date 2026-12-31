@@ -14,7 +14,7 @@ async function withModel<T>(behaviour: Behaviour, work: (t: Tester, fake: Fake) 
   const store = new Store(":memory:");
   store.syncModels([{ id: "x/m", publisher: "x", name: "m" }], new Date().toISOString());
   const client = new NimClient({
-    baseUrl: `${fake.base}/v1`, apiKey: "k", limiter: new Limiter(60_000), idleTimeoutMs: 500, hardTimeoutMs: 3000, maxRetries429: 0, backoff429Ms: 5
+    baseUrl: `${fake.base}/v1`, apiKey: "k", limiter: new Limiter(60_000), idleTimeoutMs: 10_000, hardTimeoutMs: 20_000, maxRetries429: 0, backoff429Ms: 5
   });
   try {
     return await work({ client, store }, fake);

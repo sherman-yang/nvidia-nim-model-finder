@@ -28,13 +28,17 @@ export function memoryPace(): Pace {
   };
 }
 
+/** A request may leave this much later than its slot. Beyond that it takes a new one. */
+const LATE_MS = 500;
+
 export class Limiter {
   readonly intervalMs: number;
   readonly #pace: Pace;
   #chain: Promise<void> = Promise.resolve();
 
   constructor(rpm: number, pace: Pace = memoryPace()) {
-    this.intervalMs = Math.ceil(60_000 / rpm);
+    // Spread over 61 seconds, so that a late start never puts one request too many into a minute.
+    this.intervalMs = Math.ceil(61_000 / rpm);
     this.#pace = pace;
   }
 
@@ -43,7 +47,9 @@ export class Limiter {
     const turn = this.#chain.then(async () => {
       // A slot that falls into a pause is given up, so that the requests do not all start at its end.
       for (;;) {
-        await this.#until(this.#pace.takeSlot(this.intervalMs));
+        const slot = this.#pace.takeSlot(this.intervalMs);
+        await this.#until(slot);
+        if (Date.now() - slot > LATE_MS) continue;
         if (this.#pace.pausedUntil() <= Date.now()) return;
         await this.#until(this.#pace.pausedUntil());
       }

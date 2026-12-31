@@ -268,11 +268,6 @@ progress { accent-color: var(--accent); width: 130px; }
 .pill.limit { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); color: var(--warn); }
 .pill.bad { border-color: color-mix(in srgb, var(--bad) 45%, var(--line)); color: var(--bad); }
 .pub { font-weight: 600; color: var(--muted); font-size: 11.5px; }
-.meter { display: block; width: 62px; height: 4px; border-radius: 2px; background: var(--grid); margin-top: 4px; }
-.meter > i { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
-.meter.good > i { background: var(--good); }
-.meter.limit > i { background: var(--warn); }
-.meter.bad > i { background: var(--bad); }
 
 /* ---------- Table ---------- */
 
@@ -374,3 +369,13 @@ tbody tr:hover .name { background: color-mix(in srgb, var(--accent) 5%, var(--su
   .scroll.tall { max-height: none; }
   .models .name { position: static; min-width: 0; }
 }
+
+/* ---------- Bars and notes ---------- */
+
+.bars { width: 100%; border-collapse: collapse; }
+.bars th, .bars td { border: 0; padding: 4px 10px 4px 0; background: none; position: static; font-weight: 400; text-align: left; vertical-align: middle; }
+.bars th { width: 1%; white-space: nowrap; }
+.bars td > div { display: flex; align-items: center; gap: 8px; padding-right: 48px; }
+.bars i { display: block; flex: none; min-width: 3px; height: 14px; border-radius: 0 4px 4px 0; background: var(--bad); }
+.retired { margin-bottom: 12px; }
+.retired ul { margin: 6px 0 0; padding-left: 18px; columns: 320px; }
