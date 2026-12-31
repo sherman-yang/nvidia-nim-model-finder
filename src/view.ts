@@ -1,0 +1,186 @@
+// Joins claimed values, measured values and test history into one record per model.
+import type { Fact, Kind, Measurement, ModelRecord, Probe, Store } from "./db.ts";
+import { OURS } from "./errors.ts";
+import { TOOL_TASKS } from "./probes.ts";
+
+export interface Rate {
+  ok: number;
+  total: number;
+  /** null when there is no sample. */
+  rate: number | null;
+}
+
+export interface Claim {
+  source: string;
+  value: unknown;
+}
+
+export interface Capability {
+  /** What our test found, or null when it was not tested or not conclusive. */
+  measured: unknown;
+  detail: string;
+  measuredAt: string | null;
+  claims: Claim[];
+}
+
+export interface ModelView {
+  id: string;
+  publisher: string;
+  name: string;
+  kind: Kind;
+  listed: boolean;
+  firstSeen: string;
+  lastSeen: string;
+  freeEndpoint: boolean | null;
+  deprecated: boolean;
+  monthlyCalls: number | null;
+  license: string | null;
+  endpoints: string[] | null;
+  cardUrl: string;
+  releaseDate: string | null;
+  context: {
+    /** The value to work with, and how it is known. */
+    value: number | null;
+    basis: "measured" | "at least" | "claimed" | null;
+    claims: Claim[];
+    measuredAt: string | null;
+    detail: string;
+  };
+  intelligence: { value: number; low: number | null; high: number | null; scoredName: string } | null;
+  artificialAnalysis: { value: number; scoredName: string } | null;
+  capabilities: Record<CapabilityName, Capability>;
+  agentCandidate: boolean;
+  stats: {
+    uptime24h: Rate;
+    uptime7d: Rate;
+    uptime30d: Rate;
+    tools: Rate;
+    multiStep: Rate;
+    ttftMs: number | null;
+    ttftSlowMs: number | null;
+    tokensPerSecond: number | null;
+    failures: Record<string, number>;
+    lastHeartbeat: { at: string; outcome: string; detail: string } | null;
+  };
+}
+
+export const CAPABILITIES = ["tools", "structuredOutput", "vision", "reasoning", "parallelTools", "requiredTool"] as const;
+export type CapabilityName = (typeof CAPABILITIES)[number];
+
+const HOUR = 3_600_000;
+export const DAY = 24 * HOUR;
+
+const rate = (ok: number, total: number): Rate => ({ ok, total, rate: total === 0 ? null : ok / total });
+
+/** Share of successful requests. Our own quota, key and connection problems are left out. */
+function uptime(beats: Probe[], since: string): Rate {
+  const counted = beats.filter((p) => p.at >= since && !OURS.has(p.outcome));
+  return rate(counted.filter((p) => p.outcome === "ok").length, counted.length);
+}
+
+const TRANSPORT = new Set(["timeout", "server_error", "broken_stream", "empty", "unavailable", "request_error"]);
+
+/** Only answered tasks count: outages are already in the uptime, and a cut-off answer proves nothing. */
+function taskRate(probes: Probe[], tasks: ReadonlySet<string>): Rate {
+  const counted = probes.filter((p) => tasks.has(p.task) && !OURS.has(p.outcome) && !TRANSPORT.has(p.outcome) && p.outcome !== "truncated");
+  return rate(counted.filter((p) => p.outcome === "ok").length, counted.length);
+}
+
+/** Nearest-rank percentile, or null when there are too few values for it to mean anything. */
+export function percentile(values: number[], share: number, minimum: number): number | null {
+  if (values.length < minimum) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.max(0, Math.ceil(share * sorted.length) - 1)];
+}
+
+const numbers = (values: Array<number | null>): number[] => values.filter((v): v is number => v !== null);
+
+export function buildView(m: ModelRecord, facts: Fact[], measurements: Measurement[], probes: Probe[], now: number): ModelView {
+  const ago = (ms: number) => new Date(now - ms).toISOString();
+  const claims = (field: string): Claim[] => facts.filter((f) => f.field === field).map((f) => ({ source: f.source, value: f.value }));
+  const fact = <T>(field: string, source?: string): T | null =>
+    (facts.find((f) => f.field === field && (!source || f.source === source))?.value as T | undefined) ?? null;
+  const test = (field: string) => measurements.find((x) => x.field === field);
+
+  const exact = test("context");
+  const atLeast = test("contextAtLeast");
+  const claimed = claims("context").map((c) => c.value).filter((v): v is number => typeof v === "number");
+  const best = exact ?? atLeast;
+  const context: ModelView["context"] = {
+    // When sources disagree the smallest claim is the safe one to plan with.
+    value: best ? (best.value as number) : claimed.length ? Math.min(...claimed) : null,
+    basis: exact ? "measured" : atLeast ? "at least" : claimed.length ? "claimed" : null,
+    claims: claims("context"),
+    measuredAt: best?.measuredAt ?? null,
+    detail: best?.detail ?? ""
+  };
+
+  const capabilities = Object.fromEntries(CAPABILITIES.map((name) => {
+    const found = test(name);
+    const claimsHere = name === "vision"
+      ? claims("inputs").map((c) => ({ source: c.source, value: Array.isArray(c.value) && c.value.includes("image") }))
+      : claims(name);
+    return [name, { measured: found?.value ?? null, detail: found?.detail ?? "", measuredAt: found?.measuredAt ?? null, claims: claimsHere }];
+  })) as Record<CapabilityName, Capability>;
+
+  const beats = probes.filter((p) => p.suite === "heartbeat");
+  const week = beats.filter((p) => p.at >= ago(7 * DAY) && p.outcome === "ok");
+  const agent = probes.filter((p) => p.suite === "agent" && p.at >= ago(30 * DAY));
+  const failures: Record<string, number> = {};
+  for (const p of probes) {
+    if (p.at >= ago(7 * DAY) && p.outcome !== "ok" && p.suite !== "context" && p.suite !== "capability") {
+      failures[p.outcome] = (failures[p.outcome] ?? 0) + 1;
+    }
+  }
+  const last = beats.at(-1);
+  const score = fact<number>("intelligence", "epoch");
+  const aa = fact<number>("intelligence", "artificial-analysis");
+  const cardName = fact<string>("cardName");
+
+  return {
+    id: m.id, publisher: m.publisher, name: m.name, kind: m.kind, listed: m.listed, firstSeen: m.firstSeen, lastSeen: m.lastSeen,
+    freeEndpoint: fact<boolean>("freeEndpoint"),
+    deprecated: fact<boolean>("deprecated") === true,
+    monthlyCalls: fact<number>("monthlyCalls"),
+    license: fact<string>("license"),
+    endpoints: fact<string[]>("endpoints"),
+    cardUrl: `https://build.nvidia.com/${m.publisher}/${cardName ?? m.name}`,
+    releaseDate: fact<string>("releaseDate") ?? fact<string>("cardDate"),
+    context,
+    intelligence: score === null ? null : {
+      value: score, low: fact("intelligenceLow", "epoch"), high: fact("intelligenceHigh", "epoch"), scoredName: fact<string>("scoredName", "epoch") ?? ""
+    },
+    artificialAnalysis: aa === null ? null : { value: aa, scoredName: fact<string>("scoredName", "artificial-analysis") ?? "" },
+    capabilities,
+    agentCandidate: m.kind === "chat" && (capabilities.tools.measured ?? capabilities.tools.claims.some((c) => c.value === true)) === true,
+    stats: {
+      uptime24h: uptime(beats, ago(DAY)),
+      uptime7d: uptime(beats, ago(7 * DAY)),
+      uptime30d: uptime(beats, ago(30 * DAY)),
+      tools: taskRate(agent, TOOL_TASKS),
+      multiStep: taskRate(agent, new Set(["multi_step"])),
+      ttftMs: percentile(numbers(week.map((p) => p.ttftMs)), 0.5, 5),
+      ttftSlowMs: percentile(numbers(week.map((p) => p.ttftMs)), 0.95, 20),
+      tokensPerSecond: percentile(numbers(week.map((p) => p.tokensPerSecond)), 0.5, 5),
+      failures,
+      lastHeartbeat: last ? { at: last.at, outcome: last.outcome, detail: last.detail } : null
+    }
+  };
+}
+
+function group<T extends { modelId: string }>(items: T[]): Map<string, T[]> {
+  const map = new Map<string, T[]>();
+  for (const item of items) {
+    const list = map.get(item.modelId);
+    if (list) list.push(item);
+    else map.set(item.modelId, [item]);
+  }
+  return map;
+}
+
+export function allViews(store: Store, now = Date.now()): ModelView[] {
+  const facts = group(store.facts());
+  const measurements = group(store.measurements());
+  const probes = group(store.probes({ since: new Date(now - 30 * DAY).toISOString() }));
+  return store.models().map((m) => buildView(m, facts.get(m.id) ?? [], measurements.get(m.id) ?? [], probes.get(m.id) ?? [], now));
+}

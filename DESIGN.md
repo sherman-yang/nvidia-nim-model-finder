@@ -1,0 +1,57 @@
+# Design
+
+[中文](DESIGN.zh-CN.md)
+
+NIM Model Finder answers one question: which hosted NVIDIA NIM model should I use for this? Everything else is evidence for the answer.
+
+## Overview
+
+```text
+NVIDIA model list ─┐
+NVIDIA model cards ┤                 ┌─ page (web/)
+models.dev ────────┼─ facts ─┐       │
+Epoch AI ──────────┘         ├─ view ─ rules ─┤
+NIM API ── tests ── probes ──┘       │
+                                     └─ command line, JSON
+```
+
+## Parts
+
+| File | Task |
+|---|---|
+| `src/config.ts` | Reads and checks the environment variables |
+| `src/sources.ts` | Reads the model list, cards, metadata and scores |
+| `src/card.ts` | Finds limits in the text of a model card |
+| `src/identity.ts` | Decides which names mean the same model |
+| `src/zip.ts` | Reads the Epoch AI download |
+| `src/db.ts` | Keeps claims, measurements, single tests and changes in SQLite |
+| `src/limiter.ts` | Keeps the distance between requests, also when the page and the command line run together |
+| `src/nim.ts` | Sends a request, reads the stream and names the outcome |
+| `src/errors.ts` | Sorts error texts of the hosted API |
+| `src/probes.ts` | The tests |
+| `src/monitor.ts` | Decides what is due and runs it |
+| `src/view.ts` | Joins everything known about a model |
+| `src/rules.ts` | Turns it into verdicts with reasons |
+| `src/snippets.ts` | Example code for a model |
+| `src/server.ts` | Page and JSON API for this computer |
+| `src/cli.ts` | Command line |
+
+## Decisions
+
+- **No total score.** A total hides why a model wins. The rules are checked one by one and the weakest result decides.
+- **Unknown stays unknown.** A model without a score goes to the end of the list. When sources disagree about the context window, all values are shown, and the smallest one is used until it is measured.
+- **A match must be unambiguous.** Sources spell names differently. If two models could be meant, none is matched, because a wrong score is worse than no score.
+- **A source is used completely or not at all.** If a source fails, its last values stay, with their date. An empty model list counts as a failure, so that a hiccup does not look like a mass removal.
+- **Fixed distance between requests.** Bursts are not possible, because the limit belongs to the whole account.
+- **No packages at run time.** Node.js runs TypeScript directly and includes SQLite, so there is no build step and little that can become outdated.
+- **Only this computer.** Tests spend your quota. The server therefore refuses other host names, other websites and plain forms.
+
+## Data
+
+`data/history.sqlite` holds the history. Claims (`facts`) and measurements are in separate tables, and each value has its source and time. Every single test is kept, so each percentage can be recalculated.
+
+The first reading of a source is the starting point. From then on, differences go into `changes`.
+
+## Checks
+
+`npm run check` checks the types. `npm test` runs the tests against a local stand-in for the API that answers like the real one, including its known error texts. The tests need no key and use no quota. One test compares the English and Chinese documents.

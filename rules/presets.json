@@ -1,0 +1,75 @@
+{
+  "thresholds": {
+    "minHeartbeats": 20,
+    "minToolTasks": 13,
+    "minMultiStep": 3,
+    "uptime": { "good": 0.97, "usable": 0.85 },
+    "tools": { "good": 0.95, "usable": 0.8 },
+    "multiStep": { "good": 0.9, "usable": 0.65 }
+  },
+  "presets": [
+    {
+      "id": "coding-agent",
+      "title": "Coding agent",
+      "description": "Long sessions with many tool calls over a large code base.",
+      "kind": "chat",
+      "needs": ["tools", "multiStep"],
+      "minContext": 128000,
+      "sort": "intelligence"
+    },
+    {
+      "id": "tool-agent",
+      "title": "Tool-calling agent",
+      "description": "Automation that has to call the right tool every time.",
+      "kind": "chat",
+      "needs": ["tools", "multiStep"],
+      "minContext": 32000,
+      "sort": "reliability"
+    },
+    {
+      "id": "long-documents",
+      "title": "Long documents",
+      "description": "Contracts, reports or logs that need a large context window.",
+      "kind": "chat",
+      "needs": [],
+      "minContext": 200000,
+      "sort": "context"
+    },
+    {
+      "id": "vision",
+      "title": "Reading images",
+      "description": "Screenshots, photos and scans as input.",
+      "kind": "chat",
+      "needs": ["vision"],
+      "minContext": 0,
+      "sort": "intelligence"
+    },
+    {
+      "id": "extraction",
+      "title": "Data extraction",
+      "description": "Answers that must fit a JSON schema.",
+      "kind": "chat",
+      "needs": ["structuredOutput"],
+      "minContext": 0,
+      "sort": "reliability"
+    },
+    {
+      "id": "fast-chat",
+      "title": "Fast chat",
+      "description": "Short waiting time before the answer starts.",
+      "kind": "chat",
+      "needs": [],
+      "minContext": 0,
+      "sort": "speed"
+    },
+    {
+      "id": "embeddings",
+      "title": "Embeddings",
+      "description": "Vectors for search and retrieval.",
+      "kind": "embedding",
+      "needs": [],
+      "minContext": 0,
+      "sort": "popularity"
+    }
+  ]
+}
