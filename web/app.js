@@ -1,4 +1,7 @@
 // The page. All text from outside is inserted as text nodes, never as HTML.
+import { translator } from "./i18n.js";
+import { best as bestFirst, clickSort, readSort, sortRows, writeSort } from "./sort.js";
+
 const $ = (id) => document.getElementById(id);
 const main = $("main");
 const tip = $("tip");
@@ -31,15 +34,33 @@ async function api(path, body) {
   return data;
 }
 
+// ---------- Language ----------
+
+/** The choice of the user, otherwise the language of the browser. Many texts are read once, so a change loads the page again. */
+const lang = localStorage.getItem("lang") ?? (navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en");
+const { t, rich, said: fromServer, reason, comma, stop } = translator(lang);
+const locale = navigator.language.toLowerCase().startsWith(lang) ? navigator.language : { zh: "zh-CN", en: "en-US" }[lang];
+document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+const languageButton = $("language");
+languageButton.textContent = lang === "zh" ? "English" : "中文";
+languageButton.lang = lang === "zh" ? "en" : "zh-CN";
+languageButton.onclick = () => {
+  localStorage.setItem("lang", lang === "zh" ? "en" : "zh");
+  location.reload();
+};
+for (const a of document.querySelectorAll("nav a")) a.textContent = t(a.textContent);
+document.querySelector("nav").setAttribute("aria-label", t`Pages`);
+$("credits").append(...rich`Unofficial, not affiliated with NVIDIA. Model list and cards: ${h("a", { href: "https://build.nvidia.com/models" }, "build.nvidia.com")}. Intelligence scores: ${h("a", { href: "https://epoch.ai/eci" }, t`Epoch Capabilities Index`)} by Epoch AI, ${h("a", { href: "https://creativecommons.org/licenses/by/4.0/" }, "CC BY 4.0")}. Model data: NVIDIA and ${h("a", { href: "https://models.dev" }, "models.dev")}.`);
+
 // ---------- Light and dark ----------
 
 const themeButton = $("theme");
 function setTheme(name) {
   document.documentElement.dataset.theme = name;
   localStorage.setItem("theme", name);
-  themeButton.textContent = name === "light" ? "Dark" : "Light";
+  themeButton.textContent = name === "light" ? t`Dark` : t`Light`;
   themeButton.setAttribute("aria-pressed", String(name === "light"));
-  themeButton.setAttribute("aria-label", name === "light" ? "Switch to dark" : "Switch to light");
+  themeButton.setAttribute("aria-label", name === "light" ? t`Switch to dark` : t`Switch to light`);
 }
 setTheme(localStorage.getItem("theme") === "light" ? "light" : "dark");
 themeButton.onclick = () => setTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
@@ -53,63 +74,63 @@ const percent = (v) => {
   return `${Number.isInteger(shown) ? shown : shown.toFixed(1)}%`;
 };
 const tokens = (v) => (v >= 1e6 ? `${(v / 1e6).toFixed(2).replace(/\.?0+$/, "")}M` : v >= 1000 ? `${Math.floor(v / 1000)}K` : String(v));
-const seconds = (ms) => (ms === null ? NONE : `${(ms / 1000).toFixed(2)} s`);
-const when = (at) => new Date(at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+const seconds = (ms) => (ms === null ? NONE : t`${(ms / 1000).toFixed(2)} s`);
+const when = (at) => new Date(at).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
 const ago = (at) => {
   const minutes = Math.round((Date.now() - Date.parse(at)) / 60_000);
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes} min ago`;
-  return minutes < 48 * 60 ? `${Math.round(minutes / 60)} h ago` : `${Math.round(minutes / 1440)} days ago`;
+  if (minutes < 1) return t`just now`;
+  if (minutes < 60) return t`${minutes} min ago`;
+  return minutes < 48 * 60 ? t`${Math.round(minutes / 60)} h ago` : t`${Math.round(minutes / 1440)} days ago`;
 };
 
 const VERDICTS = {
-  recommended: ["good", "Recommended"],
-  usable: ["limit", "Usable with limits"],
-  avoid: ["bad", "Avoid"],
-  "not-enough-data": ["unknown", "Not enough data"],
-  "does-not-fit": ["mismatch", "Does not fit"]
+  recommended: ["good", t`Recommended`],
+  usable: ["limit", t`Usable with limits`],
+  avoid: ["bad", t`Avoid`],
+  "not-enough-data": ["unknown", t`Not enough data`],
+  "does-not-fit": ["mismatch", t`Does not fit`]
 };
 const SIGNS = { good: "✓", limit: "!", bad: "×", unknown: "?", mismatch: "–" };
 const OUTCOMES = {
-  ok: "Correct", timeout: "Timed out", server_error: "Server error", broken_stream: "Answer cut off by the server", empty: "Empty answer",
-  unavailable: "Not available", request_error: "Request refused", rate_limited: "Our rate limit", auth_error: "Key refused",
-  network_error: "Our connection", truncated: "Our token limit", no_call: "No tool call", needless_call: "Needless tool call",
-  wrong_tool: "Wrong tool", bad_arguments: "Wrong arguments", text_call: "Call written as text", wrong_answer: "Wrong answer", loop: "Endless tool calls",
-  degraded: "Taken out of service"
+  ok: t`Correct`, timeout: t`Timed out`, server_error: t`Server error`, broken_stream: t`Answer cut off by the server`, empty: t`Empty answer`,
+  unavailable: t`Not available`, request_error: t`Request refused`, rate_limited: t`Our rate limit`, auth_error: t`Key refused`,
+  network_error: t`Our connection`, truncated: t`Our token limit`, no_call: t`No tool call`, needless_call: t`Needless tool call`,
+  wrong_tool: t`Wrong tool`, bad_arguments: t`Wrong arguments`, text_call: t`Call written as text`, wrong_answer: t`Wrong answer`, loop: t`Endless tool calls`,
+  degraded: t`Taken out of service`
 };
 /** How a model is called, and what we can therefore find out about it. */
 const WHERE = {
-  chat: ["Shared API", "called with messages at the shared address"],
-  embed: ["Shared API", "called with a text to embed at the shared address"],
-  address: ["Own address", "called at its own address, in its own format"],
-  none: ["Download only", "NVIDIA offers no web address for it here"]
+  chat: [t`Shared API`, t`called with messages at the shared address`],
+  embed: [t`Shared API`, t`called with a text to embed at the shared address`],
+  address: [t`Own address`, t`called at its own address, in its own format`],
+  none: [t`Download only`, t`NVIDIA offers no web address for it here`]
 };
-const RUNTIME = { ACTIVE: ["good", "Running"], DEPLOYING: ["limit", "Starting"], DEGRADING: ["limit", "Going out of service"], DEGRADED: ["bad", "Out of service"], INACTIVE: ["bad", "Stopped"], ERROR: ["bad", "Faulty"] };
-const TASKS = { single_tool: "Call one tool", pick_tool: "Pick the right tool, exact arguments", no_tool: "No tool when none is needed", multi_step: "Two dependent lookups, then the answer" };
+const RUNTIME = { ACTIVE: ["good", t`Running`], DEPLOYING: ["limit", t`Starting`], DEGRADING: ["limit", t`Going out of service`], DEGRADED: ["bad", t`Out of service`], INACTIVE: ["bad", t`Stopped`], ERROR: ["bad", t`Faulty`] };
+const TASKS = { single_tool: t`Call one tool`, pick_tool: t`Pick the right tool, exact arguments`, no_tool: t`No tool when none is needed`, multi_step: t`Two dependent lookups, then the answer` };
 const CAPABILITY_NAMES = {
-  tools: "Tool calling", structuredOutput: "JSON schema output", vision: "Reads images", reasoning: "Reasoning",
-  parallelTools: "Several tools at once", requiredTool: "Obeys a required tool call"
+  tools: t`Tool calling`, structuredOutput: t`JSON schema output`, vision: t`Reads images`, reasoning: t`Reasoning`,
+  parallelTools: t`Several tools at once`, requiredTool: t`Obeys a required tool call`
 };
 const SOURCE_NAMES = {
-  "nvidia-list": "NVIDIA model list", "nvidia-site": "NVIDIA model page", "nvidia-card": "NVIDIA catalogue", "nvidia-status": "NVIDIA service list",
-  "models.dev": "models.dev", epoch: "Epoch AI", "artificial-analysis": "Artificial Analysis", test: "our test"
+  "nvidia-list": t`NVIDIA model list`, "nvidia-site": t`NVIDIA model page`, "nvidia-card": t`NVIDIA catalogue`, "nvidia-status": t`NVIDIA service list`,
+  "models.dev": "models.dev", epoch: "Epoch AI", "artificial-analysis": "Artificial Analysis", test: t`our test`
 };
-const SUITE_NAMES = { heartbeat: "Availability", quick: "Quick test", agent: "Tool calling", capability: "Capabilities", context: "Context window", address: "Address check" };
-const FIELD_NAMES = { context: "Context window", contextAtLeast: "Context window, at least", outputLimit: "Output limit", maxOutput: "Output limit", freeEndpoint: "Free endpoint", endpoints: "Endpoints", deprecated: "Deprecated", ...CAPABILITY_NAMES };
+const SUITE_NAMES = { heartbeat: t`Availability`, quick: t`Quick test`, agent: t`Tool calling`, capability: t`Capabilities`, context: t`Context window`, address: t`Address check` };
+const FIELD_NAMES = { context: t`Context window`, contextAtLeast: t`Context window, at least`, outputLimit: t`Output limit`, maxOutput: t`Output limit`, freeEndpoint: t`Free endpoint`, endpoints: t`Endpoints`, deprecated: t`Deprecated`, ...CAPABILITY_NAMES };
 
 const mark = (level) => h("span", { className: `mark ${level}`, "aria-hidden": "true" }, SIGNS[level]);
 const verdict = (name) => h("span", { className: "verdict" }, mark(VERDICTS[name][0]), VERDICTS[name][1]);
 const link = (m, text = m.id) => h("a", { href: `#/model/${m.id}` }, text);
-const value = (v) => (v === true ? "yes" : v === false ? "no" : v === null ? "nothing" : typeof v === "number" ? v.toLocaleString("en-US") : Array.isArray(v) ? v.join(", ") : String(v));
+const value = (v) => (v === true ? t`yes` : v === false ? t`no` : v === null ? t`nothing` : typeof v === "number" ? v.toLocaleString("en-US") : Array.isArray(v) ? v.join(", ") : fromServer(String(v)));
 
 function rateCell(rate) {
-  return rate.rate === null ? h("td", { className: "num" }, NONE) : h("td", { className: "num" }, percent(rate.rate), h("small", {}, `${rate.ok} of ${rate.total}`));
+  return rate.rate === null ? h("td", { className: "num" }, NONE) : h("td", { className: "num" }, percent(rate.rate), h("small", {}, t`${rate.ok} of ${rate.total}`));
 }
 function contextCell(m) {
-  return m.context.value === null ? h("td", { className: "num" }, NONE) : h("td", { className: "num" }, tokens(m.context.value), h("small", {}, m.context.basis));
+  return m.context.value === null ? h("td", { className: "num" }, NONE) : h("td", { className: "num" }, tokens(m.context.value), h("small", {}, t(m.context.basis)));
 }
 function scoreCell(m) {
-  return h("td", { className: "num" }, m.intelligence ? m.intelligence.value.toFixed(1) : h("span", { className: "soft" }, "no score"));
+  return h("td", { className: "num" }, m.intelligence ? m.intelligence.value.toFixed(1) : h("span", { className: "soft" }, t`no score`));
 }
 
 // ---------- State and routing ----------
@@ -132,7 +153,7 @@ function route() {
 }
 
 const PAGES = { models: modelsPage, compare: comparePage, changes: changesPage, model: modelPage };
-const TITLES = { models: "Models", compare: "Compare", changes: "Changes" };
+const TITLES = { models: t`Models`, compare: t`Compare`, changes: t`Changes` };
 
 async function draw({ focus = false } = {}) {
   const turn = ++drawing;
@@ -141,14 +162,14 @@ async function draw({ focus = false } = {}) {
     if (a.hash.split("?")[0] === `#/${r.page}`) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   }
-  document.title = `${r.id || TITLES[r.page] || "Models"} · NIM Model Finder`;
+  document.title = t`${r.id || TITLES[r.page] || t`Models`} · NIM Model Finder`;
   refreshPage = null;
   let content;
   try {
     rules ??= await api("rules");
     content = await (PAGES[r.page] ?? modelsPage)(r);
   } catch (error) {
-    content = [h("h1", {}, "This could not be loaded"), h("p", {}, error.message)];
+    content = [h("h1", {}, t`This could not be loaded`), h("p", {}, fromServer(error.message))];
   }
   if (turn !== drawing) return;
   tip.hidden = true;
@@ -167,7 +188,7 @@ const jobsOf = (id) => (status?.jobs ?? []).filter((j) => j.modelId === id && is
 const testable = (m) => m.callStyle !== "none";
 const autoTestable = (m) => m.callStyle === "chat" || m.callStyle === "embed";
 const OURS = new Set(["rate_limited", "auth_error", "network_error"]);
-const NOW = { ok: "Answers", timeout: "No answer in time", unavailable: "Cannot be called", server_error: "Outage", broken_stream: "Answer cut off", empty: "Empty answer", request_error: "Request refused", degraded: "Out of service" };
+const NOW = { ok: t`Answers`, timeout: t`No answer in time`, unavailable: t`Cannot be called`, server_error: t`Outage`, broken_stream: t`Answer cut off`, empty: t`Empty answer`, request_error: t`Request refused`, degraded: t`Out of service` };
 
 /** Runs an action of the user and shows an error where the user is looking. */
 async function act(action, message) {
@@ -176,12 +197,12 @@ async function act(action, message) {
     await action();
     await poll();
   } catch (error) {
-    message.textContent = error.message;
+    message.textContent = fromServer(error.message);
   }
 }
 
 const clock = (since) => h("span", { className: "clock", "data-since": since }, elapsed(since));
-const elapsed = (since) => `${Math.max(0, Math.round((Date.now() - Date.parse(since)) / 1000))} s`;
+const elapsed = (since) => t`${Math.max(0, Math.round((Date.now() - Date.parse(since)) / 1000))} s`;
 
 /** It answered, but so late that an automatic check would have given up. */
 const isSlow = (m) => m.stats.now?.outcome === "ok" && m.stats.now.ttftMs > (status?.slowMs ?? 60_000);
@@ -189,20 +210,20 @@ const isSlow = (m) => m.stats.now?.outcome === "ok" && m.stats.now.ttftMs > (sta
 function nowCell(m) {
   const open = jobsOf(m.id);
   const check = checkOf(m.id);
-  if (check) return [h("b", {}, check.state === "waiting" ? "In line" : ["Testing, ", clock(check.startedAt)])];
+  if (check) return [h("b", {}, check.state === "waiting" ? t`In line` : rich`Testing, ${clock(check.startedAt)}`)];
   const { now } = m.stats;
-  const longer = open.length > 0 && h("small", {}, `running: ${open.map((j) => SUITE_NAMES[j.suite].toLowerCase()).join(", ")}`);
+  const longer = open.length > 0 && h("small", {}, t`running: ${open.map((j) => SUITE_NAMES[j.suite].toLowerCase()).join(comma)}`);
   if (!now) {
     const said = m.runtimeStatus && RUNTIME[m.runtimeStatus];
-    if (said) return [h("span", { className: "verdict", title: "From NVIDIA's own list of services, not from a test" }, mark(said[0]), said[1]), h("small", {}, "NVIDIA says so; not tested"), longer];
-    return [h("span", { className: "soft" }, testable(m) ? "Not tested" : "No address to test"), longer];
+    if (said) return [h("span", { className: "verdict", title: t`From NVIDIA's own list of services, not from a test` }, mark(said[0]), said[1]), h("small", {}, t`NVIDIA says so; not tested`), longer];
+    return [h("span", { className: "soft" }, testable(m) ? t`Not tested` : t`No address to test`), longer];
   }
   const level = now.outcome === "ok" ? (!isSlow(m) && (now.tool === null || now.tool === "ok" || OURS.has(now.tool)) ? "good" : "limit") : OURS.has(now.outcome) ? "unknown" : "bad";
   const slow = isSlow(m);
-  const answer = m.callStyle === "address" ? "Address works" : slow ? `Slow, ${Math.round(now.ttftMs / 1000)} s` : `Answers, ${seconds(now.ttftMs)}`;
+  const answer = m.callStyle === "address" ? t`Address works` : slow ? t`Slow, ${Math.round(now.ttftMs / 1000)} s` : t`Answers, ${seconds(now.ttftMs)}`;
   return [
-    h("span", { className: "verdict", title: now.detail || null }, mark(level), now.outcome === "ok" ? answer : NOW[now.outcome] ?? `${OUTCOMES[now.outcome] ?? now.outcome}, try again`),
-    h("small", {}, [now.tool === "ok" ? "tool call correct" : now.tool && `tool call: ${(OUTCOMES[now.tool] ?? now.tool).toLowerCase()}`, ago(now.at)].filter(Boolean).join(", ")),
+    h("span", { className: "verdict", title: fromServer(now.detail) || null }, mark(level), now.outcome === "ok" ? answer : NOW[now.outcome] ?? t`${OUTCOMES[now.outcome] ?? now.outcome}, try again`),
+    h("small", {}, [now.tool === "ok" ? t`tool call correct` : now.tool && t`tool call: ${(OUTCOMES[now.tool] ?? now.tool).toLowerCase()}`, ago(now.at)].filter(Boolean).join(comma)),
     longer
   ];
 }
@@ -210,10 +231,10 @@ function nowCell(m) {
 /** The open check of a model, whoever started it. */
 const checkOf = (id) => jobsOf(id).find((j) => ["quick", "heartbeat", "address"].includes(j.suite));
 
-function testButton(m, message, label = "Test") {
+function testButton(m, message, label = t`Test`) {
   const button = h("button", {
-    type: "button", className: "test", "data-key": `test:${m.id}`, "data-label": label, "aria-label": `Test ${m.id}`,
-    title: status?.keySet ? null : "Set NVIDIA_API_KEY and start the app again",
+    type: "button", className: "test", "data-key": `test:${m.id}`, "data-label": label, "aria-label": t`Test ${m.id}`,
+    title: status?.keySet ? null : t`Set NVIDIA_API_KEY and start the app again`,
     onclick: (e) => locked(e.currentTarget, () => act(() => api("test", { models: [m.id], suite: "check" }), message))
   });
   showState(button);
@@ -224,14 +245,14 @@ function testButton(m, message, label = "Test") {
 function showState(button) {
   const check = checkOf(button.dataset.key.slice("test:".length));
   button.disabled = !status?.keySet || Boolean(check);
-  button.textContent = !check ? button.dataset.label : check.state === "waiting" ? "In line" : "Testing…";
+  button.textContent = !check ? button.dataset.label : check.state === "waiting" ? t`In line` : t`Testing…`;
 }
 const showStates = () => { for (const button of main.querySelectorAll("button.test")) showState(button); };
 
 /** Locks a button at the click, before the server has answered. */
 async function locked(button, action) {
   button.disabled = true;
-  button.textContent = "In line";
+  button.textContent = t`In line`;
   await action();
   showStates();
   await refreshPage?.(false);
@@ -239,50 +260,51 @@ async function locked(button, action) {
 
 // ---------- Models ----------
 
-const least = (values, show) => [["", "Any"], ...values.map((v) => [String(v), show(v)])];
+const least = (values, show) => [["", t`Any`], ...values.map((v) => [String(v), show(v)])];
 const share = (v) => `${Math.round(v * 100)}%`;
 const SELECTS = [
-  ["kind", "Kind", []], ["topic", "Topic", []],
-  ["now", "Right now", [["", "Any"], ["ok", "Answers"], ["no", "Does not answer"], ["none", "Not tested"]]],
-  ["verdict", "Verdict", [["", "Any"], ["recommended", "Recommended"], ["usable", "Usable or better"], ["not-enough-data", "Not enough data"], ["avoid", "Avoid"]]],
-  ["score", "Intelligence, at least", least([100, 120, 130, 140, 145, 150, 155, 160], String)],
-  ["context", "Context, at least", least([32000, 64000, 128000, 200000, 256000, 500000, 1000000], tokens)],
-  ["uptime", "Uptime, at least", least([0.8, 0.85, 0.9, 0.95, 0.97, 0.99, 1], share)],
-  ["tools", "Tool calls correct, at least", least([0.8, 0.9, 0.95, 1], share)],
-  ["multi", "Multi-step done, at least", least([0.65, 0.8, 0.9, 1], share)],
-  ["ttft", "First token within", least([500, 1000, 2000, 5000, 10000], (v) => `${v / 1000} s`)],
-  ["tps", "Tokens per second, at least", least([20, 50, 100, 150], String)],
-  ["released", "Released", [["", "Any time"], ["30", "Last 30 days"], ["90", "Last 90 days"], ["180", "Last 180 days"], ["365", "Last year"]]],
-  ["where", "How to call", [["", "Any way"], ["api", "Shared API"], ["address", "Its own address"], ["none", "Download only"]]],
-  ["runtime", "NVIDIA says", [["", "Anything"], ["ACTIVE", "Running"], ["DEGRADED", "Out of service"], ["INACTIVE", "Stopped"]]]
+  ["kind", t`Kind`, []], ["topic", t`Topic`, []],
+  ["now", t`Right now`, [["", t`Any`], ["ok", t`Answers`], ["no", t`Does not answer`], ["none", t`Not tested`]]],
+  ["verdict", t`Verdict`, [["", t`Any`], ["recommended", t`Recommended`], ["usable", t`Usable or better`], ["not-enough-data", t`Not enough data`], ["avoid", t`Avoid`]]],
+  ["score", t`Intelligence, at least`, least([100, 120, 130, 140, 145, 150, 155, 160], String)],
+  ["context", t`Context, at least`, least([32000, 64000, 128000, 200000, 256000, 500000, 1000000], tokens)],
+  ["uptime", t`Uptime, at least`, least([0.8, 0.85, 0.9, 0.95, 0.97, 0.99, 1], share)],
+  ["tools", t`Tool calls correct, at least`, least([0.8, 0.9, 0.95, 1], share)],
+  ["multi", t`Multi-step done, at least`, least([0.65, 0.8, 0.9, 1], share)],
+  ["ttft", t`First token within`, least([500, 1000, 2000, 5000, 10000], (v) => t`${v / 1000} s`)],
+  ["tps", t`Tokens per second, at least`, least([20, 50, 100, 150], String)],
+  ["released", t`Released`, [["", t`Any time`], ["30", t`Last 30 days`], ["90", t`Last 90 days`], ["180", t`Last 180 days`], ["365", t`Last year`]]],
+  ["where", t`How to call`, [["", t`Any way`], ["api", t`Shared API`], ["address", t`Its own address`], ["none", t`Download only`]]],
+  ["runtime", t`NVIDIA says`, [["", t`Anything`], ["ACTIVE", t`Running`], ["DEGRADED", t`Out of service`], ["INACTIVE", t`Stopped`]]]
 ];
 const SWITCHES = [
-  ["free", "Labelled “Free Endpoint”"], ["partner", "Partner endpoint"], ["download", "Can be downloaded"],
-  ["tested", "Only values we tested"], ["unknown", "Also show unknown values"], ["callable", "Hide models that cannot be called"]
+  ["free", t`Labelled “Free Endpoint”`], ["partner", t`Partner endpoint`], ["download", t`Can be downloaded`],
+  ["tested", t`Only values we tested`], ["unknown", t`Also show unknown values`], ["callable", t`Hide models that cannot be called`]
 ];
 const SORT_OF = { intelligence: "score", reliability: "uptime", speed: "ttft", context: "context", popularity: "calls" };
 const RANKS = ["does-not-fit", "avoid", "not-enough-data", "usable", "recommended"];
 const NOW_RANK = { server_error: -2, broken_stream: -2, empty: -2, request_error: -3, timeout: -4, unavailable: -5 };
 
+/** Values that look the same in the table count as the same, so that the next column decides. */
+const shownAs = (value, step) => (value === null || value === undefined ? null : Math.round(value / step));
+
 const COLUMNS = [
-  ["name", "Model", (r) => r.model.id],
-  ["auto", "Auto", (r) => (autoTestable(r.model) ? Number(watched(r.model.id)) : null)],
-  ["now", "Right now", ({ model: { stats: { now } } }) => (!now || OURS.has(now.outcome) ? null : now.outcome === "ok" ? 1 / (1 + (now.ttftMs ?? 0)) : NOW_RANK[now.outcome] ?? -3)],
-  ["where", "How to call", (r) => ["chat", "embed", "address", "none"].indexOf(r.model.callStyle)],
-  ["verdict", "Verdict", (r) => RANKS.indexOf(r.verdict)],
-  ["score", "Intelligence", (r) => r.model.intelligence?.value ?? null],
-  ["uptime", "Uptime", (r) => r.model.stats.uptime.rate],
-  ["tools", "Tool calls", (r) => r.model.stats.tools.rate],
-  ["multi", "Multi-step", (r) => r.model.stats.multiStep.rate],
-  ["ttft", "First token", (r) => r.model.stats.ttftMs],
-  ["tps", "Tokens/s", (r) => r.model.stats.tokensPerSecond],
-  ["context", "Context", (r) => r.model.context.value],
-  ["calls", "Calls last month", (r) => r.model.monthlyCalls],
-  ["released", "Released", (r) => r.model.releaseDate],
-  ["compare", "Compare", (r) => Number(compare.has(r.model.id))]
+  ["name", t`Model`, (r) => r.model.id],
+  ["auto", t`Auto`, (r) => (autoTestable(r.model) ? Number(watched(r.model.id)) : null)],
+  ["now", t`Right now`, ({ model: { stats: { now } } }) => (!now || OURS.has(now.outcome) ? null : now.outcome === "ok" ? 1 / (1 + shownAs(now.ttftMs ?? 0, 10)) : NOW_RANK[now.outcome] ?? -3)],
+  ["where", t`How to call`, (r) => ["none", "address", "embed", "chat"].indexOf(r.model.callStyle)],
+  ["verdict", t`Verdict`, (r) => RANKS.indexOf(r.verdict)],
+  ["score", t`Intelligence`, (r) => shownAs(r.model.intelligence?.value, 0.1)],
+  ["uptime", t`Uptime`, (r) => r.model.stats.uptime.rate],
+  ["tools", t`Tool calls`, (r) => r.model.stats.tools.rate],
+  ["multi", t`Multi-step`, (r) => r.model.stats.multiStep.rate],
+  ["ttft", t`First token`, (r) => shownAs(r.model.stats.ttftMs, 10)],
+  ["tps", t`Tokens/s`, (r) => r.model.stats.tokensPerSecond],
+  ["context", t`Context`, (r) => r.model.context.value],
+  ["calls", t`Calls last month`, (r) => r.model.monthlyCalls],
+  ["released", t`Released`, (r) => r.model.releaseDate],
+  ["compare", t`Compare`, (r) => Number(compare.has(r.model.id))]
 ];
-/** Columns where a small value or an early letter is the natural start. */
-const UPWARD = new Set(["name", "ttft"]);
 const TEXT = new Set(["name", "now", "where", "verdict"]);
 const watched = (id) => status?.settings.watch.includes(id) ?? false;
 
@@ -290,8 +312,7 @@ function readFilters(query) {
   const f = { purpose: query.get("purpose") ?? "any", q: query.get("q") ?? "", publishers: query.getAll("publisher"), can: query.getAll("can") };
   for (const [key] of SELECTS) f[key] = query.get(key) ?? "";
   for (const [key] of SWITCHES) f[key] = query.get(key) === "1";
-  f.sort = COLUMNS.some(([key]) => key === query.get("sort")) ? query.get("sort") : "score";
-  f.up = query.has("up") ? query.get("up") === "1" : UPWARD.has(f.sort);
+  f.sort = readSort(query.get("sort"), query.get("up"), COLUMNS.map(([key]) => key));
   return f;
 }
 
@@ -303,15 +324,15 @@ function filtersToHash(f) {
   for (const c of f.can) q.append("can", c);
   for (const [key] of SELECTS) if (f[key]) q.set(key, f[key]);
   for (const [key] of SWITCHES) if (f[key]) q.set(key, "1");
-  if (f.sort !== "score") q.set("sort", f.sort);
-  if (f.up !== UPWARD.has(f.sort)) q.set("up", f.up ? "1" : "0");
+  const sort = writeSort(f.sort);
+  if (sort) q.set("sort", sort);
   return `#/models${q.size ? `?${q}` : ""}`;
 }
 
 const purposeFilters = (p) => ({
   ...readFilters(new URLSearchParams()), purpose: p?.id ?? "any",
   ...(p && {
-    kind: p.kind, context: p.minContext ? String(p.minContext) : "", sort: SORT_OF[p.sort], up: UPWARD.has(SORT_OF[p.sort]),
+    kind: p.kind, context: p.minContext ? String(p.minContext) : "", sort: [bestFirst(SORT_OF[p.sort])],
     can: p.needs.filter((n) => n in CAPABILITY_NAMES)
   })
 });
@@ -390,12 +411,12 @@ async function modelsPage({ query }) {
 
   function drawControls() {
     const key = document.activeElement?.getAttribute("data-key");
-    const counted = (first, values, least = 1) => {
+    const counted = (first, values, least = 1, name = (v) => v) => {
       const n = new Map();
       for (const v of values) n.set(v, (n.get(v) ?? 0) + 1);
-      return [["", first], ...[...n].filter(([v, c]) => c >= least || v === f.topic).sort(([a], [b]) => a.localeCompare(b)).map(([v, c]) => [v, `${v} (${c})`])];
+      return [["", first], ...[...n].filter(([v, c]) => c >= least || v === f.topic).sort(([a], [b]) => a.localeCompare(b)).map(([v, c]) => [v, `${name(v)} (${c})`])];
     };
-    const choices = { kind: counted("Every kind", rows.map((r) => r.model.kind)), topic: counted("Any topic", rows.flatMap((r) => r.model.topics), 2) };
+    const choices = { kind: counted(t`Every kind`, rows.map((r) => r.model.kind), 1, t), topic: counted(t`Any topic`, rows.flatMap((r) => r.model.topics), 2) };
     const publishers = [...new Set(rows.map((r) => r.model.publisher))].sort();
     const toggle = (list, item) => (list.includes(item) ? list.filter((x) => x !== item) : [...list, item]);
     const chip = (key, text, on, press) => {
@@ -403,24 +424,24 @@ async function modelsPage({ query }) {
       return b;
     };
     const summary = h("summary", {});
-    const name = () => { summary.textContent = f.publishers.length === 0 ? "Any" : f.publishers.length === 1 ? f.publishers[0] : `${f.publishers.length} selected`; };
+    const name = () => { summary.textContent = f.publishers.length === 0 ? t`Any` : f.publishers.length === 1 ? f.publishers[0] : t`${f.publishers.length} selected`; };
     name();
     controls.replaceChildren(
-      h("div", { className: "chips", role: "group", "aria-label": "Purpose" }, h("span", { className: "label" }, "What for"),
+      h("div", { className: "chips", role: "group", "aria-label": t`Purpose` }, h("span", { className: "label" }, t`What for`),
         [null, ...rules.presets].map((p) => h("button", {
-          type: "button", className: "chip", "data-key": `purpose:${p?.id ?? "any"}`, title: p?.description ?? null, "aria-pressed": String(f.purpose === (p?.id ?? "any")), onclick: () => act(() => reset(purposeFilters(p)), message)
-        }, p?.title ?? "Any purpose"))),
+          type: "button", className: "chip", "data-key": `purpose:${p?.id ?? "any"}`, title: p ? t(p.description) : null, "aria-pressed": String(f.purpose === (p?.id ?? "any")), onclick: () => act(() => reset(purposeFilters(p)), message)
+        }, p ? t(p.title) : t`Any purpose`))),
       h("div", { className: "filters" },
-        h("label", {}, "Name", h("input", { type: "search", "data-key": "q", placeholder: "Search", value: f.q, oninput: (e) => change({ q: e.target.value }) })),
-        h("div", { className: "field" }, "Publisher", h("details", { className: "pick" }, summary, h("div", {}, publishers.map((p) => h("label", {},
+        h("label", {}, t`Name`, h("input", { type: "search", "data-key": "q", placeholder: t`Search`, value: f.q, oninput: (e) => change({ q: e.target.value }) })),
+        h("div", { className: "field" }, t`Publisher`, h("details", { className: "pick" }, summary, h("div", {}, publishers.map((p) => h("label", {},
           h("input", { type: "checkbox", checked: f.publishers.includes(p), onchange: () => { change({ publishers: toggle(f.publishers, p) }); name(); } }), p))))),
         SELECTS.map(([key, label, options]) => h("label", {}, label, h("select", { "data-key": key, onchange: (e) => change({ [key]: e.target.value }) },
           (choices[key] ?? options).map(([v, text]) => h("option", { value: v, selected: v === f[key] }, text)))))),
-      h("div", { className: "chips", role: "group", "aria-label": "Must be able to" }, h("span", { className: "label" }, "Must be able to"),
+      h("div", { className: "chips", role: "group", "aria-label": t`Must be able to` }, h("span", { className: "label" }, t`Must be able to`),
         Object.entries(CAPABILITY_NAMES).map(([key, text]) => chip(`can:${key}`, text, () => f.can.includes(key), () => change({ can: toggle(f.can, key) })))),
-      h("div", { className: "chips", role: "group", "aria-label": "More" }, h("span", { className: "label" }, "More"),
+      h("div", { className: "chips", role: "group", "aria-label": t`More` }, h("span", { className: "label" }, t`More`),
         SWITCHES.map(([key, text]) => chip(key, text, () => f[key], () => change({ [key]: !f[key] }))),
-        h("button", { type: "button", className: "plain", "data-key": "clear", onclick: () => act(() => reset({ ...purposeFilters(null), kind: "chat" }), message) }, "Clear all filters, show only chat model")));
+        h("button", { type: "button", className: "plain", "data-key": "clear", onclick: () => act(() => reset({ ...purposeFilters(null), kind: "chat" }), message) }, t`Clear all filters, show only chat model`)));
     if (key) controls.querySelector(`[data-key="${key}"]`)?.focus();
   }
 
@@ -428,46 +449,47 @@ async function modelsPage({ query }) {
     const key = document.activeElement?.getAttribute("data-key");
     const answers = rows.map((r) => [r, fits(r, f)]);
     const unknown = answers.filter(([, a]) => a === "unknown").length;
-    const get = COLUMNS.find(([k]) => k === f.sort)[2];
     const matching = answers.filter(([, a]) => a === "yes" || (f.unknown && a === "unknown")).map(([r]) => r);
-    shown = [...matching].sort((a, b) => {
-      const [x, y] = [get(a), get(b)];
-      if (x === y) return a.model.id.localeCompare(b.model.id);
-      if (x === null) return 1;
-      if (y === null) return -1;
-      return (x < y ? -1 : 1) * (f.up ? 1 : -1);
-    });
+    shown = sortRows(matching, f.sort, (key, r) => COLUMNS.find(([k]) => k === key)[2](r), (r) => r.model.id);
 
-    count.textContent = `${shown.length} of ${rows.length} models`;
+    count.textContent = t`${shown.length} of ${rows.length} models`;
     const fixed = shown.filter((r) => !testable(r.model)).length;
     hidden.textContent = [
-      unknown && !f.unknown && `${unknown} hidden because a filtered value is unknown.`,
-      fixed && `${fixed} of these can only be downloaded, so there is nothing to test.`
+      unknown && !f.unknown && t`${unknown} hidden because a filtered value is unknown.`,
+      fixed && t`${fixed} of these can only be downloaded, so there is nothing to test.`
     ].filter(Boolean).join(" ");
     gone.replaceChildren(...retiredLine(f.q));
     const all = shown.filter((r) => testable(r.model)).map((r) => r.model);
     const ids = all.filter((m) => !checkOf(m.id));
     const requests = ids.reduce((sum, m) => sum + (m.agentCandidate && m.callStyle === "chat" ? 2 : 1), 0);
-    testAll.textContent = all.length > 0 && ids.length === 0 ? "Testing…" : `Test these ${ids.length}`;
-    testAll.title = status?.keySet ? `One request each, plus a tool call where it applies: at most ${requests} requests` : "Set NVIDIA_API_KEY and start the app again";
+    testAll.textContent = all.length > 0 && ids.length === 0 ? t`Testing…` : t`Test these ${ids.length}`;
+    testAll.title = status?.keySet ? t`One request each, plus a tool call where it applies: at most ${requests} requests` : t`Set NVIDIA_API_KEY and start the app again`;
     testAll.disabled = !status?.keySet || ids.length === 0;
     testAll.onclick = () => locked(testAll, () => act(() => api("test", { models: ids.map((m) => m.id), suite: "check" }), message));
 
     const left = (status?.jobs ?? []).filter((j) => j.manual && isOpen(j)).length;
     batch = left === 0 ? 0 : Math.max(batch, left);
     progress.replaceChildren(...(left === 0 ? [] : [
-      h("progress", { max: batch, value: batch - left, "aria-label": "Tests done" }), ` ${batch - left} of ${batch} tests done `,
-      h("button", { type: "button", "data-key": "stop", onclick: () => act(() => api("stop", {}), message) }, "Stop")
+      h("progress", { max: batch, value: batch - left, "aria-label": t`Tests done` }), t` ${batch - left} of ${batch} tests done `,
+      h("button", { type: "button", "data-key": "stop", onclick: () => act(() => api("stop", {}), message) }, t`Stop`)
     ]));
 
     figures.replaceChildren(...keyFigures(rows, shown));
     best.replaceChildren(...bestPick(matching.length ? rows.filter((r) => matching.includes(r)) : []));
-    head.replaceChildren(...COLUMNS.map(([k, title]) => h("th", {
-      scope: "col", className: k === "name" ? "name" : TEXT.has(k) ? "" : "num", "aria-sort": k === f.sort ? (f.up ? "ascending" : "descending") : null
-    }, h("button", { type: "button", "data-key": `sort:${k}`, onclick: () => change({ sort: k, up: f.sort === k ? !f.up : UPWARD.has(k) }) },
-      title, h("span", { className: "arrow", "aria-hidden": "true" }, k === f.sort ? (f.up ? " ↑" : " ↓") : " ↕")))));
+    clearSort.hidden = f.sort.length === 0;
+    head.replaceChildren(...COLUMNS.map(([k, title]) => {
+      const place = f.sort.findIndex((x) => x.key === k);
+      const now = f.sort[place];
+      // Assistive technology expects this on one header only: the one that matters most.
+      return h("th", {
+        scope: "col", className: `${k === "name" ? "name" : TEXT.has(k) ? "" : "num"} ${now ? "sorted" : ""}`.trim(), "aria-sort": place === 0 ? (now.up ? "ascending" : "descending") : null
+      }, h("button", {
+        type: "button", "data-key": `sort:${k}`, title: !now ? t`Not sorted` : now.up ? t`Sorted upwards, place ${place + 1}` : t`Sorted downwards, place ${place + 1}`,
+        onclick: () => change({ sort: clickSort(f.sort, k) })
+      }, title, h("span", { className: "arrow", "aria-hidden": "true" }, now ? (now.up ? " ↑" : " ↓") : " ↕", f.sort.length > 1 && now && h("sup", {}, place + 1))));
+    }));
     body.replaceChildren(...(shown.length ? shown.map(tableRow) : [h("tr", {}, h("td", { colSpan: COLUMNS.length, className: "soft" },
-      "No model fits these filters. Loosen one of them, or show unknown values.", lookupLine(f.q, message)))]));
+      t`No model fits these filters. Loosen one of them, or show unknown values.`, lookupLine(f.q, message)))]));
     auto.update();
     if (key && !document.activeElement?.isConnected || document.activeElement === document.body) (document.querySelector(`[data-key="${CSS.escape(key ?? "")}"]`))?.focus({ preventScroll: true });
   }
@@ -477,9 +499,9 @@ async function modelsPage({ query }) {
     const st = m.stats;
     return h("tr", {},
       h("td", { className: "name" }, link(m), h("small", {},
-        [h("span", { className: "pub" }, m.publisher), " · ", [m.kind !== "chat" && m.kind, m.freeEndpoint === true && "free", m.partnerEndpoint && "partner", m.deprecated && "deprecated"].filter(Boolean).join(", ")])),
+        [h("span", { className: "pub" }, m.publisher), " · ", [m.kind !== "chat" && t(m.kind), m.freeEndpoint === true && t`free`, m.partnerEndpoint && t`partner`, m.deprecated && t`deprecated`].filter(Boolean).join(comma)])),
       h("td", { className: "num" }, autoTestable(m) && h("input", {
-        type: "checkbox", checked: watched(m.id), "data-key": `auto:${m.id}`, "aria-label": `Test ${m.id} automatically`,
+        type: "checkbox", checked: watched(m.id), "data-key": `auto:${m.id}`, "aria-label": t`Test ${m.id} automatically`,
         onchange: (e) => auto.watch(e.target.checked ? [...status.settings.watch, m.id] : status.settings.watch.filter((id) => id !== m.id))
       })),
       h("td", { className: "now" }, h("div", {}, h("div", {}, nowCell(m)), testable(m) && testButton(m, message))),
@@ -487,17 +509,17 @@ async function modelsPage({ query }) {
         m.runtimeStatus && RUNTIME[m.runtimeStatus] && h("small", {}, RUNTIME[m.runtimeStatus][1])),
       h("td", { className: "why" }, m.callStyle === "chat"
         ? [verdict(r.verdict), limits(r)]
-        : [h("span", { className: "soft" }, "Not rated"), h("small", {}, "ratings are for models called with messages")]),
+        : [h("span", { className: "soft" }, t`Not rated`), h("small", {}, t`ratings are for models called with messages`)]),
       scoreCell(m), rateCell(st.uptime), rateCell(st.tools), rateCell(st.multiStep),
-      h("td", { className: "num" }, seconds(st.ttftMs), st.ttftCount > 0 && h("small", {}, `${st.ttftCount} ${st.ttftCount === 1 ? "answer" : "answers"}`)),
+      h("td", { className: "num" }, seconds(st.ttftMs), st.ttftCount > 0 && h("small", {}, `${st.ttftCount} ${st.ttftCount === 1 ? t`answer` : t`answers`}`)),
       h("td", { className: "num" }, st.tokensPerSecond ?? NONE), contextCell(m),
       h("td", { className: "num" }, m.monthlyCalls?.toLocaleString("en-US") ?? NONE),
       h("td", { className: "num" }, m.releaseDate?.slice(0, 10) ?? NONE),
       h("td", { className: "num" }, h("input", {
-        type: "checkbox", checked: compare.has(m.id), "data-key": `compare:${m.id}`, "aria-label": `Compare ${m.id}`, onchange: (e) => {
+        type: "checkbox", checked: compare.has(m.id), "data-key": `compare:${m.id}`, "aria-label": t`Compare ${m.id}`, onchange: (e) => {
           if (e.target.checked && compare.size >= 4) {
             e.target.checked = false;
-            message.textContent = "Four models are the most that can be compared at once.";
+            message.textContent = t`Four models are the most that can be compared at once.`;
             return;
           }
           if (e.target.checked) compare.add(m.id);
@@ -511,21 +533,23 @@ async function modelsPage({ query }) {
   const compareLink = h("a", { href: "#/compare" });
   const showCompare = () => {
     compareLink.hidden = compare.size < 2;
-    compareLink.textContent = `Compare ${compare.size} models`;
+    compareLink.textContent = t`Compare ${compare.size} models`;
   };
+
+  const clearSort = h("button", { type: "button", "data-key": "clearSort", onclick: () => change({ sort: [] }) }, t`Clear sorting`);
 
   const refreshList = h("button", {
     type: "button", "data-key": "refresh", onclick: () => act(async () => {
       refreshList.disabled = true;
-      refreshList.textContent = "Reading the list…";
+      refreshList.textContent = t`Reading the list…`;
       try {
         await api("refresh", {});
       } finally {
         refreshList.disabled = false;
-        refreshList.textContent = "Refresh model list";
+        refreshList.textContent = t`Refresh model list`;
       }
     }, message)
-  }, "Refresh model list");
+  }, t`Refresh model list`);
 
   refreshPage = async (newResults) => {
     if (newResults) rows = await api(`table?purpose=${encodeURIComponent(f.purpose)}`);
@@ -536,17 +560,17 @@ async function modelsPage({ query }) {
   fill();
   showCompare();
   return [
-    h("h1", { className: "unseen" }, "Models on NVIDIA NIM"),
-    h("section", { className: "panel filterbox", "aria-label": "Filters" }, h("button", {
+    h("h1", { className: "unseen" }, t`Models on NVIDIA NIM`),
+    h("section", { className: "panel filterbox", "aria-label": t`Filters` }, h("button", {
       type: "button", className: "opener", "aria-expanded": "false", onclick: (e) => {
         const open = e.currentTarget.parentElement.classList.toggle("open");
         e.currentTarget.setAttribute("aria-expanded", String(open));
       }
-    }, "Filters"), controls),
+    }, t`Filters`), controls),
     auto.element,
     best,
     figures,
-    h("div", { className: "row bar" }, count, testAll, progress, h("span", { className: "gap" }), compareLink, refreshList),
+    h("div", { className: "row bar" }, count, testAll, progress, h("span", { className: "gap" }), compareLink, clearSort, refreshList),
     h("p", { className: "under" }, hidden, " ", message),
     gone,
     h("div", { className: "scroll tall" }, h("table", { className: "models" }, h("thead", {}, head), body)),
@@ -564,14 +588,14 @@ function keyFigures(rows, shown) {
   const card = (label, main, detail, big = true) =>
     h("div", { className: "figure" }, h("span", { className: "label" }, label), h("b", { className: big ? null : "name" }, main), detail && h("small", {}, detail));
   return [
-    card("Shown", String(shown.length), `of ${rows.length} models in NVIDIA's catalogue`),
-    card("Answering now", String(answering.length), `${models.filter((m) => m.stats.now).length} checked, the rest not tested`),
+    card(t`Shown`, String(shown.length), t`of ${rows.length} models in NVIDIA's catalogue`),
+    card(t`Answering now`, String(answering.length), t`${models.filter((m) => m.stats.now).length} checked, the rest not tested`),
     smartest
-      ? card("Smartest that answers", link(smartest, smartest.name), `${smartest.intelligence.value.toFixed(1)} on the Epoch index`, false)
-      : card("Smartest that answers", NONE, "no scored model has answered yet", false),
+      ? card(t`Smartest that answers`, link(smartest, smartest.name), t`${smartest.intelligence.value.toFixed(1)} on the Epoch index`, false)
+      : card(t`Smartest that answers`, NONE, t`no scored model has answered yet`, false),
     fastest
-      ? card("Fastest answer", link(fastest, fastest.name), `first token in ${seconds(fastest.stats.ttftMs)}`, false)
-      : card("Fastest answer", NONE, "no speed measured yet", false)
+      ? card(t`Fastest answer`, link(fastest, fastest.name), t`first token in ${seconds(fastest.stats.ttftMs)}`, false)
+      : card(t`Fastest answer`, NONE, t`no speed measured yet`, false)
   ];
 }
 
@@ -579,8 +603,8 @@ function keyFigures(rows, shown) {
 function retiredLine(query) {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   const found = words.length === 0 ? [] : retired.filter((r) => words.every((w) => r.name.toLowerCase().includes(w)));
-  return found.length === 0 ? [] : [h("section", { className: "panel retired", "aria-label": "Taken down by NVIDIA" },
-    h("b", {}, "Taken down by NVIDIA"), h("ul", {}, found.map((r) => h("li", {}, h("code", {}, r.name), ` ended ${r.endedOn}`))))];
+  return found.length === 0 ? [] : [h("section", { className: "panel retired", "aria-label": t`Taken down by NVIDIA` },
+    h("b", {}, t`Taken down by NVIDIA`), h("ul", {}, found.map((r) => h("li", {}, rich`${h("code", {}, r.name)} ended ${r.endedOn}`))))];
 }
 
 /** A name that is not in the catalogue may be one NVIDIA has taken down. It will say so itself. */
@@ -590,24 +614,24 @@ function lookupLine(query, message) {
   const answer = h("span");
   const button = h("button", {
     type: "button", disabled: !status?.keySet,
-    title: status?.keySet ? null : "Set NVIDIA_API_KEY and start the app again",
+    title: status?.keySet ? null : t`Set NVIDIA_API_KEY and start the app again`,
     onclick: () => act(async () => {
       button.disabled = true;
-      button.textContent = "Asking NVIDIA…";
+      button.textContent = t`Asking NVIDIA…`;
       try {
         const r = await api("lookup", { name });
         answer.replaceChildren(r.state === "retired"
-          ? `NVIDIA took ${r.name} down on ${r.endedOn}.`
-          : r.state === "answers" ? `${r.name} still answers, although it is not in the catalogue.`
-          : r.state === "unknown" ? `NVIDIA does not know ${r.name}.`
-          : `NVIDIA answered: ${r.detail}`);
+          ? t`NVIDIA took ${r.name} down on ${r.endedOn}.`
+          : r.state === "answers" ? t`${r.name} still answers, although it is not in the catalogue.`
+          : r.state === "unknown" ? t`NVIDIA does not know ${r.name}.`
+          : t`NVIDIA answered: ${fromServer(r.detail)}`);
         button.remove();
       } finally {
         button.disabled = false;
-        button.textContent = "Ask NVIDIA about this name";
+        button.textContent = t`Ask NVIDIA about this name`;
       }
     }, message)
-  }, "Ask NVIDIA about this name");
+  }, t`Ask NVIDIA about this name`);
   return h("div", { className: "row", style: "margin-top:10px" }, button, answer);
 }
 
@@ -620,13 +644,13 @@ function bestPick(fitting) {
   const [first, ...rest] = list;
   const backups = [...rest.filter((r) => r.model.publisher !== first.model.publisher), ...rest.filter((r) => r.model.publisher === first.model.publisher)].slice(0, 2);
   const m = first.model;
-  return [h("section", { className: "best", "aria-label": "Best model for these filters" }, h("div", {},
-    h("span", { className: "label" }, passed.length ? "Best for these filters" : "Early result"),
+  return [h("section", { className: "best", "aria-label": t`Best model for these filters` }, h("div", {},
+    h("span", { className: "label" }, passed.length ? t`Best for these filters` : t`Early result`),
     h("strong", {}, link(m)),
-    passed.length ? verdict(first.verdict) : h("span", { className: "soft small" }, `answered its latest check, ${m.stats.uptime.total} of ${rules.thresholds.minHeartbeats} automatic checks so far`),
+    passed.length ? verdict(first.verdict) : h("span", { className: "soft small" }, t`answered its latest check, ${m.stats.uptime.total} of ${rules.thresholds.minHeartbeats} automatic checks so far`),
     h("span", { className: "gap" }),
-    backups.length > 0 && h("span", { className: "small" }, h("span", { className: "label" }, "If it fails "), backups.flatMap((b, i) => [i > 0 ? ", " : "", link(b.model, b.model.name)])),
-    copyButton("Copy model ID", m.id)))];
+    backups.length > 0 && h("span", { className: "small" }, h("span", { className: "label" }, t`If it fails `), backups.flatMap((b, i) => [i > 0 ? comma : "", link(b.model, b.model.name)])),
+    copyButton(t`Copy model ID`, m.id)))];
 }
 
 const limits = (finding) => {
@@ -635,25 +659,25 @@ const limits = (finding) => {
   // Once a model is ruled out, missing samples no longer matter.
   const out = finding.verdict === "avoid" || finding.verdict === "does-not-fit";
   const text = [
-    ...open.filter((r) => !r.samples && !(out && r.level === "unknown")).map((r) => r.text),
-    samples.length && !out ? samples.join(", ") : ""
-  ].filter(Boolean).join(". ");
+    ...open.filter((r) => !r.samples && !(out && r.level === "unknown")).map((r) => reason(r.text)),
+    samples.length && !out ? samples.map(reason).join(comma) : ""
+  ].filter(Boolean).join(stop);
   return text && h("span", { className: "sub" }, text);
 };
 
 // ---------- Automatic tests and stored data ----------
 
-const every = (minutes) => (minutes === 0 ? "off" : minutes < 60 ? `every ${minutes} minutes` : minutes === 60 ? "every hour" : minutes < 1440 ? `every ${minutes / 60} hours`
-  : { 1440: "daily", 10080: "weekly", 43200: "monthly" }[minutes]);
-const days = (n) => (n === 1 ? "1 day" : `${n} days`);
-const results = (n) => (n === 1 ? "1 stored value" : `${n.toLocaleString("en-US")} stored values`);
+const every = (minutes) => (minutes === 0 ? t`off` : minutes < 60 ? t`every ${minutes} minutes` : minutes === 60 ? t`every hour` : minutes < 1440 ? t`every ${minutes / 60} hours`
+  : { 1440: t`daily`, 10080: t`weekly`, 43200: t`monthly` }[minutes]);
+const days = (n) => (n === 1 ? t`1 day` : t`${n} days`);
+const results = (n) => (n === 1 ? t`1 stored value` : t`${n.toLocaleString("en-US")} stored values`);
 
 function automaticPanel(shownIds) {
   const message = h("span", { className: "problem", role: "alert" });
   const line = h("div", { className: "row" });
   const settings = h("div", { className: "settings" });
   const ask = h("div", { role: "alert" });
-  const element = h("section", { className: "panel automatic", "aria-label": "Automatic tests" }, line, message, settings, ask);
+  const element = h("section", { className: "panel automatic", "aria-label": t`Automatic tests` }, line, message, settings, ask);
   settings.hidden = true;
   const toggle = h("button", {
     type: "button", "data-key": "settings", "aria-expanded": "false", onclick: () => {
@@ -661,7 +685,7 @@ function automaticPanel(shownIds) {
       toggle.setAttribute("aria-expanded", String(!settings.hidden));
       if (settings.hidden) ask.replaceChildren();
     }
-  }, "Intervals and stored data");
+  }, t`Intervals and stored data`);
   let plan = null;
   let drawn = "";
 
@@ -681,7 +705,7 @@ function automaticPanel(shownIds) {
     const done = () => ask.replaceChildren();
     ask.replaceChildren(h("div", { className: "row confirm" }, h("span", {}, text),
       h("button", { type: "button", className: "danger", onclick: () => { done(); void action(); } }, yes),
-      h("button", { type: "button", onclick: () => { done(); cancel(); } }, "Cancel")));
+      h("button", { type: "button", onclick: () => { done(); cancel(); } }, t`Cancel`)));
     ask.querySelector("button:last-child").focus();
   };
 
@@ -689,16 +713,16 @@ function automaticPanel(shownIds) {
     const next = Number(select.value);
     const { olderThanKeep } = await api(`plan?keepDays=${next}`);
     if (olderThanKeep === 0) return save({ keepDays: next });
-    confirm(`Keeping ${days(next)} deletes ${results(olderThanKeep)}. This cannot be undone.`, "Delete and save", () => save({ keepDays: next }), () => update(true));
+    confirm(t`Keeping ${days(next)} deletes ${results(olderThanKeep)}. This cannot be undone.`, t`Delete and save`, () => save({ keepDays: next }), () => update(true));
   };
 
   function warnings({ every: e, keepDays }) {
     const fit = e.availability ? Math.floor((keepDays * 1440) / e.availability) : 0;
     return [
-      e.availability > 0 && fit < rules.thresholds.minHeartbeats && `Only ${fit} availability checks fit into ${days(keepDays)}, and a verdict needs ${rules.thresholds.minHeartbeats}.`,
-      e.availability === 0 && "Without availability checks there is no uptime and no verdict.",
-      e.tools > keepDays * 1440 && "Tool-calling results expire before the next test.",
-      e.capabilities > keepDays * 1440 && "Measured capabilities and context windows expire before the next test."
+      e.availability > 0 && fit < rules.thresholds.minHeartbeats && t`Only ${fit} availability checks fit into ${days(keepDays)}, and a verdict needs ${rules.thresholds.minHeartbeats}.`,
+      e.availability === 0 && t`Without availability checks there is no uptime and no verdict.`,
+      e.tools > keepDays * 1440 && t`Tool-calling results expire before the next test.`,
+      e.capabilities > keepDays * 1440 && t`Measured capabilities and context windows expire before the next test.`
     ].filter(Boolean);
   }
 
@@ -711,17 +735,17 @@ function automaticPanel(shownIds) {
     const picked = now.watch.length;
     const add = shownIds().filter((id) => !now.watch.includes(id));
     line.replaceChildren(...[
-      h("b", {}, "Automatic tests"), h("span", { className: `state ${automatic ? "on" : ""}` }, automatic ? "Running" : "Off"),
-      h("span", {}, picked === 0 ? "No model picked yet" : `${picked} ${picked === 1 ? "model" : "models"} picked`,
-        picked > 0 && plan && h("span", { className: "soft" }, `, about ${plan.requestsPerDay.toLocaleString("en-US")} requests a day`)),
+      h("b", {}, t`Automatic tests`), h("span", { className: `state ${automatic ? "on" : ""}` }, automatic ? t`Running` : t`Off`),
+      h("span", {}, picked === 0 ? t`No model picked yet` : t`${picked} ${picked === 1 ? "model" : "models"} picked`,
+        picked > 0 && plan && h("span", { className: "soft" }, t`, about ${plan.requestsPerDay.toLocaleString("en-US")} requests a day`)),
       h("span", { className: "gap" }), toggle,
-      add.length > 0 && h("button", { type: "button", "data-key": "addShown", onclick: () => watch([...now.watch, ...add]) }, `Add these ${add.length}`),
-      picked > 0 && h("button", { type: "button", "data-key": "removeAll", onclick: () => watch([]) }, "Remove all"),
+      add.length > 0 && h("button", { type: "button", "data-key": "addShown", onclick: () => watch([...now.watch, ...add]) }, t`Add these ${add.length}`),
+      picked > 0 && h("button", { type: "button", "data-key": "removeAll", onclick: () => watch([]) }, t`Remove all`),
       h("button", {
         type: "button", className: automatic ? "danger" : "main", "data-key": "startStop", disabled: !status.keySet || (!automatic && picked === 0),
-        title: !status.keySet ? "Set NVIDIA_API_KEY and start the app again" : picked === 0 ? "Pick models in the Auto column first" : null,
+        title: !status.keySet ? t`Set NVIDIA_API_KEY and start the app again` : picked === 0 ? t`Pick models in the Auto column first` : null,
         onclick: () => act(() => api("automatic", { on: !automatic }), message)
-      }, automatic ? "Stop" : "Start")
+      }, automatic ? t`Stop` : t`Start`)
     ].filter(Boolean));
     if (!plan) return;
     const focus = document.activeElement?.getAttribute("data-key");
@@ -729,32 +753,32 @@ function automaticPanel(shownIds) {
       values.map((v) => h("option", { value: v, selected: v === current }, show(v)))));
     settings.replaceChildren(
       h("div", { className: "filters" },
-        choice("everyAvailability", "Availability", plan.intervals.availability, now.every.availability, every, (e) => save({ every: { availability: Number(e.target.value) } })),
-        choice("everyTools", "Tool calling", plan.intervals.tools, now.every.tools, every, (e) => save({ every: { tools: Number(e.target.value) } })),
-        choice("everyCapabilities", "Capabilities and context", plan.intervals.capabilities, now.every.capabilities, every, (e) => save({ every: { capabilities: Number(e.target.value) } })),
-        choice("keepDays", "Keep results for", plan.keepChoices, now.keepDays, days, (e) => void keep(e.target))),
+        choice("everyAvailability", t`Availability`, plan.intervals.availability, now.every.availability, every, (e) => save({ every: { availability: Number(e.target.value) } })),
+        choice("everyTools", t`Tool calling`, plan.intervals.tools, now.every.tools, every, (e) => save({ every: { tools: Number(e.target.value) } })),
+        choice("everyCapabilities", t`Capabilities and context`, plan.intervals.capabilities, now.every.capabilities, every, (e) => save({ every: { capabilities: Number(e.target.value) } })),
+        choice("keepDays", t`Keep results for`, plan.keepChoices, now.keepDays, days, (e) => void keep(e.target))),
       ...warnings(now).map((text) => h("p", { className: "hint" }, text)),
-      h("div", { className: "row" }, h("span", { className: "soft small" }, `${results(plan.stored)}. Older ones are deleted by themselves, and so are models a day after they leave NVIDIA's list.`),
+      h("div", { className: "row" }, h("span", { className: "soft small" }, t`${results(plan.stored)}. Older ones are deleted by themselves, and so are models a day after they leave NVIDIA's list.`),
         plan.stored > 0 && h("button", {
-          type: "button", "data-key": "clearResults", onclick: () => confirm(`Delete all ${results(plan.stored)} of all models? This cannot be undone.`, "Delete all results", () => act(async () => {
+          type: "button", "data-key": "clearResults", onclick: () => confirm(t`Delete all ${results(plan.stored)} of all models? This cannot be undone.`, t`Delete all results`, () => act(async () => {
             await api("clear", {});
             await load();
             await refreshPage?.(true);
           }, message))
-        }, "Delete all results")));
+        }, t`Delete all results`)));
     if (focus) settings.querySelector(`[data-key="${focus}"]`)?.focus({ preventScroll: true });
   }
 
   const watch = (ids) => save({ watch: ids });
-  void load().catch((error) => { message.textContent = error.message; });
+  void load().catch((error) => { message.textContent = fromServer(error.message); });
   return { element, update: () => update(), watch, reload: load };
 }
 
-function howToRead(t) {
-  return h("details", {}, h("summary", {}, "How the verdict is made"),
-    h("p", {}, `Recommended means every rule is passed: at least ${percent(t.uptime.good)} uptime, ${percent(t.tools.good)} correct tool calls and ${percent(t.multiStep.good)} finished multi-step tasks, as far as the purpose needs them. `,
-      `Usable with limits starts at ${percent(t.uptime.usable)}, ${percent(t.tools.usable)} and ${percent(t.multiStep.usable)}. Below that a model is marked Avoid.`),
-    h("p", {}, `A rate counts only from ${t.minHeartbeats} availability checks, ${t.minToolTasks} tool tasks and ${t.minMultiStep} multi-step tasks on. Requests that failed because of our own quota, key or connection are not counted. All limits are in `, h("code", {}, "rules/presets.json"), "."));
+function howToRead(limit) {
+  return h("details", {}, h("summary", {}, t`How the verdict is made`),
+    h("p", {}, t`Recommended means every rule is passed: at least ${percent(limit.uptime.good)} uptime, ${percent(limit.tools.good)} correct tool calls and ${percent(limit.multiStep.good)} finished multi-step tasks, as far as the purpose needs them. `,
+      t`Usable with limits starts at ${percent(limit.uptime.usable)}, ${percent(limit.tools.usable)} and ${percent(limit.multiStep.usable)}. Below that a model is marked Avoid.`),
+    h("p", {}, t`A rate counts only from ${limit.minHeartbeats} availability checks, ${limit.minToolTasks} tool tasks and ${limit.minMultiStep} multi-step tasks on. Requests that failed because of our own quota, key or connection are not counted. `, rich`All limits are in ${h("code", {}, "rules/presets.json")}.`));
 }
 
 function copyButton(label, text, primary = false) {
@@ -763,9 +787,9 @@ function copyButton(label, text, primary = false) {
       const button = e.currentTarget;
       try {
         await navigator.clipboard.writeText(text);
-        button.textContent = "Copied";
+        button.textContent = t`Copied`;
       } catch {
-        button.textContent = "Copying is blocked";
+        button.textContent = t`Copying is blocked`;
       }
       setTimeout(() => { button.textContent = label; }, 1600);
     }
@@ -775,38 +799,38 @@ function copyButton(label, text, primary = false) {
 // ---------- Compare ----------
 
 function capabilityText(c) {
-  if (c.measured !== null) return [value(c.measured), h("small", {}, "measured")];
+  if (c.measured !== null) return [value(c.measured), h("small", {}, t`measured`)];
   if (c.claims.length === 0) return NONE;
   const said = new Set(c.claims.map((x) => String(x.value)));
-  return said.size > 1 ? ["sources disagree"] : [value(c.claims[0].value), h("small", {}, "claimed, not tested")];
+  return said.size > 1 ? [t`sources disagree`] : [value(c.claims[0].value), h("small", {}, t`claimed, not tested`)];
 }
 
 async function comparePage() {
   const all = await api("models");
   const models = [...compare].map((id) => all.find((m) => m.id === id)).filter(Boolean);
   if (models.length < 2) {
-    return [h("h1", {}, "Compare"), h("p", {}, "Select two to four models in ", h("a", { href: modelsHash }, "Models"), " to see them side by side.")];
+    return [h("h1", {}, t`Compare`), h("p", {}, rich`Select two to four models in ${h("a", { href: modelsHash }, t`Models`)} to see them side by side.`)];
   }
-  const rate = (r) => (r.rate === null ? NONE : [percent(r.rate), h("small", {}, `${r.ok} of ${r.total}`)]);
+  const rate = (r) => (r.rate === null ? NONE : [percent(r.rate), h("small", {}, t`${r.ok} of ${r.total}`)]);
   const rows = [
-    ["Intelligence (ECI)", (m) => (m.intelligence ? [m.intelligence.value.toFixed(1), h("small", {}, `range ${m.intelligence.low?.toFixed(1)}–${m.intelligence.high?.toFixed(1)}`)] : "no score")],
-    models.some((m) => m.artificialAnalysis) && ["Artificial Analysis", (m) => m.artificialAnalysis?.value ?? "no score"],
-    ["Right now", nowCell], ["Uptime", (m) => rate(m.stats.uptime)], ["Uptime, last 24 hours", (m) => rate(m.stats.uptime24h)],
-    ["Tool-call success", (m) => rate(m.stats.tools)], ["Multi-step success", (m) => rate(m.stats.multiStep)],
-    ["First token, typical", (m) => seconds(m.stats.ttftMs)], ["First token, slowest 5%", (m) => seconds(m.stats.ttftSlowMs)],
-    ["Tokens per second", (m) => m.stats.tokensPerSecond ?? NONE],
-    ["Context window", (m) => (m.context.value === null ? NONE : [m.context.value.toLocaleString("en-US"), h("small", {}, m.context.basis)])],
+    [t`Intelligence (ECI)`, (m) => (m.intelligence ? [m.intelligence.value.toFixed(1), h("small", {}, t`range ${m.intelligence.low?.toFixed(1)}–${m.intelligence.high?.toFixed(1)}`)] : t`no score`)],
+    models.some((m) => m.artificialAnalysis) && ["Artificial Analysis", (m) => m.artificialAnalysis?.value ?? t`no score`],
+    [t`Right now`, nowCell], [t`Uptime`, (m) => rate(m.stats.uptime)], [t`Uptime, last 24 hours`, (m) => rate(m.stats.uptime24h)],
+    [t`Tool-call success`, (m) => rate(m.stats.tools)], [t`Multi-step success`, (m) => rate(m.stats.multiStep)],
+    [t`First token, typical`, (m) => seconds(m.stats.ttftMs)], [t`First token, slowest 5%`, (m) => seconds(m.stats.ttftSlowMs)],
+    [t`Tokens per second`, (m) => m.stats.tokensPerSecond ?? NONE],
+    [t`Context window`, (m) => (m.context.value === null ? NONE : [m.context.value.toLocaleString("en-US"), h("small", {}, t(m.context.basis))])],
     ...Object.entries(CAPABILITY_NAMES).map(([key, name]) => [name, (m) => capabilityText(m.capabilities[key])]),
-    ["Labelled “Free Endpoint”", (m) => (m.freeEndpoint === null ? NONE : value(m.freeEndpoint))],
-    ["Calls last month", (m) => m.monthlyCalls?.toLocaleString("en-US") ?? NONE],
-    ["Released", (m) => m.releaseDate ?? NONE]
+    [t`Labelled “Free Endpoint”`, (m) => (m.freeEndpoint === null ? NONE : value(m.freeEndpoint))],
+    [t`Calls last month`, (m) => m.monthlyCalls?.toLocaleString("en-US") ?? NONE],
+    [t`Released`, (m) => m.releaseDate ?? NONE]
   ].filter(Boolean);
   return [
-    h("h1", {}, "Compare"),
+    h("h1", {}, t`Compare`),
     h("div", { className: "scroll" }, h("table", {},
       h("thead", {}, h("tr", {}, h("td"), models.map((m) => h("th", { scope: "col" }, link(m), h("br"), h("button", {
-        type: "button", "aria-label": `Remove ${m.id}`, onclick: () => { compare.delete(m.id); saveCompare(); void draw(); }
-      }, h("span", { className: "small" }, "Remove")))))),
+        type: "button", "aria-label": t`Remove ${m.id}`, onclick: () => { compare.delete(m.id); saveCompare(); void draw(); }
+      }, h("span", { className: "small" }, t`Remove`)))))),
       h("tbody", {}, rows.map(([name, show]) => h("tr", {}, h("th", { scope: "row" }, name), models.map((m) => h("td", {}, show(m))))))))
   ];
 }
@@ -814,9 +838,9 @@ async function comparePage() {
 // ---------- Changes ----------
 
 function changeText(c) {
-  if (c.type === "added") return "New on the list";
-  if (c.type === "removed") return "No longer offered";
-  if (c.type === "returned") return "Offered again";
+  if (c.type === "added") return t`New on the list`;
+  if (c.type === "removed") return t`No longer offered`;
+  if (c.type === "returned") return t`Offered again`;
   return `${FIELD_NAMES[c.field] ?? c.field}: ${value(c.oldValue)} → ${value(c.newValue)} (${SOURCE_NAMES[c.source] ?? c.source})`;
 }
 
@@ -827,9 +851,9 @@ const changeLog = (changes, withName) => h("ul", { className: "log" }, changes.m
 async function changesPage() {
   const changes = await api("changes");
   return [
-    h("h1", {}, "Changes"),
-    h("p", { className: "soft" }, "Models that came or went, and values that changed in a source or in our own tests."),
-    changes.length ? changeLog(changes, true) : h("p", {}, "Nothing has changed since the first reading. That reading is the starting point.")
+    h("h1", {}, t`Changes`),
+    h("p", { className: "soft" }, t`Models that came or went, and values that changed in a source or in our own tests.`),
+    changes.length ? changeLog(changes, true) : h("p", {}, t`Nothing has changed since the first reading. That reading is the starting point.`)
   ];
 }
 
@@ -840,7 +864,7 @@ async function modelPage({ id }) {
   const m = d.model;
   const st = m.stats;
   const fact = (name, main, detail) => h("div", {}, h("dt", {}, name), h("dd", {}, main, detail && h("small", {}, detail)));
-  const rate = (name, r) => fact(name, r.rate === null ? NONE : percent(r.rate), r.rate === null ? "no samples" : `${r.ok} of ${r.total}`);
+  const rate = (name, r) => fact(name, r.rate === null ? NONE : percent(r.rate), r.rate === null ? t`no samples` : t`${r.ok} of ${r.total}`);
   const chat = m.callStyle === "chat" && m.kind === "chat";
   const suites = chat ? ["agent", "capability", "context"] : [];
   const kept = status?.settings.keepDays ?? 7;
@@ -849,38 +873,46 @@ async function modelPage({ id }) {
   return [
     h("h1", {}, m.id),
     h("div", { className: "row" },
-      copyButton("Copy model ID", m.id),
-      h("a", { href: m.cardUrl, rel: "noreferrer" }, "Page at NVIDIA"),
+      copyButton(t`Copy model ID`, m.id),
+      h("a", { href: m.cardUrl, rel: "noreferrer" }, t`Page at NVIDIA`),
       h("span", { className: "soft small" }, [
-        m.listed ? null : `No longer offered, last seen ${when(m.lastSeen)}`,
-        m.title !== m.name ? m.title : null, m.kind,
-        m.freeEndpoint === true ? "labelled “Free Endpoint”" : m.partnerEndpoint ? "partner endpoint" : null,
-        m.downloadable ? "can be downloaded" : null,
-        m.license, m.releaseDate && `released ${m.releaseDate}`, m.deprecatedAt && `ends ${m.deprecatedAt}`
+        m.listed ? null : t`No longer offered, last seen ${when(m.lastSeen)}`,
+        m.title !== m.name ? m.title : null, t(m.kind),
+        m.freeEndpoint === true ? t`labelled “Free Endpoint”` : m.partnerEndpoint ? t`partner endpoint` : null,
+        m.downloadable ? t`can be downloaded` : null,
+        m.license, m.releaseDate && t`released ${m.releaseDate}`, m.deprecatedAt && t`ends ${m.deprecatedAt}`
       ].filter(Boolean).join(" · "))),
     m.description && h("p", { className: "soft" }, m.description),
     h("dl", { className: "facts" },
-      fact("How to call", WHERE[m.callStyle][0], m.endpoint ? m.endpoint.url.replace(/^https:\/\//, "") : WHERE[m.callStyle][1]),
-      said && fact("NVIDIA says", said[1], "from its own list of services, not from a test"),
-      fact("Intelligence (ECI)", m.intelligence?.value.toFixed(1) ?? NONE, m.intelligence ? `as “${m.intelligence.scoredName}”` : "no published score"),
-      m.artificialAnalysis && fact("Artificial Analysis", m.artificialAnalysis.value, `as “${m.artificialAnalysis.scoredName}”`),
-      rate("Uptime", st.uptime),
-      chat && [rate("Tool-call success", st.tools), rate("Multi-step success", st.multiStep)],
-      fact("First token", seconds(st.ttftMs), st.ttftSlowMs === null ? (st.ttftCount ? `typical of ${st.ttftCount}` : "no answers yet") : `typical, slowest 5% from ${seconds(st.ttftSlowMs)}`),
-      chat && fact("Context window", m.context.value === null ? NONE : tokens(m.context.value), m.context.basis ?? "not known")),
+      fact(t`How to call`, WHERE[m.callStyle][0], m.endpoint ? m.endpoint.url.replace(/^https:\/\//, "") : WHERE[m.callStyle][1]),
+      said && fact(t`NVIDIA says`, said[1], t`from its own list of services, not from a test`),
+      fact(t`Intelligence (ECI)`, m.intelligence?.value.toFixed(1) ?? NONE, m.intelligence ? t`as “${m.intelligence.scoredName}”` : t`no published score`),
+      m.artificialAnalysis && fact("Artificial Analysis", m.artificialAnalysis.value, t`as “${m.artificialAnalysis.scoredName}”`),
+      rate(t`Uptime`, st.uptime),
+      chat && [rate(t`Tool-call success`, st.tools), rate(t`Multi-step success`, st.multiStep)],
+      fact(t`First token`, seconds(st.ttftMs), st.ttftSlowMs === null ? (st.ttftCount ? t`typical of ${st.ttftCount}` : t`no answers yet`) : t`typical, slowest 5% from ${seconds(st.ttftSlowMs)}`),
+      chat && fact(t`Context window`, m.context.value === null ? NONE : tokens(m.context.value), t(m.context.basis ?? t`not known`))),
     testable(m) && testPanel(m, suites),
-    h("h2", {}, `${m.callStyle === "address" ? "Address checks" : "Uptime"}, last ${days(kept)}`), dayStrip(d.heartbeats, kept),
-    m.callStyle !== "address" && [h("h2", {}, `Time to first token, last ${days(kept)}`), latencyChart(d.heartbeats, kept)],
-    chat && [h("h2", {}, "Claimed and measured"), claimsTable(d)],
-    Object.keys(d.tasks).length > 0 && [h("h2", {}, `Tool-calling tasks, last ${days(kept)}`), taskTable(d.tasks)],
-    Object.keys(st.failures).length > 0 && [h("h2", {}, `Types of error, last ${days(kept)}`), failureChart(st.failures)],
-    d.recentFailures.length > 0 && [h("h2", {}, "Latest problems"), h("div", { className: "scroll" }, h("table", {},
-      h("thead", {}, h("tr", {}, ["When", "Test", "Result", "Detail"].map((t) => h("th", { scope: "col" }, t)))),
+    h("h2", {}, t`${m.callStyle === "address" ? t`Address checks` : t`Uptime`}, last ${days(kept)}`), dayStrip(d.heartbeats, kept),
+    m.callStyle !== "address" && [h("h2", {}, t`Time to first token, last ${days(kept)}`), latencyChart(d.heartbeats, kept)],
+    chat && [h("h2", {}, t`Claimed and measured`), claimsTable(d)],
+    Object.keys(d.tasks).length > 0 && [h("h2", {}, t`Tool-calling tasks, last ${days(kept)}`), taskTable(d.tasks)],
+    Object.keys(st.failures).length > 0 && [h("h2", {}, t`Types of error, last ${days(kept)}`), failureChart(st.failures)],
+    d.recentFailures.length > 0 && [h("h2", {}, t`Latest problems`), h("div", { className: "scroll" }, h("table", {},
+      h("thead", {}, h("tr", {}, [t`When`, t`Test`, t`Result`, t`Detail`].map((name) => h("th", { scope: "col" }, name)))),
       h("tbody", {}, d.recentFailures.map((p) => h("tr", {}, h("td", {}, when(p.at)), h("td", {}, TASKS[p.task] ?? SUITE_NAMES[p.suite]),
-        h("td", {}, OUTCOMES[p.outcome] ?? p.outcome), h("td", { className: "why" }, p.detail || NONE))))))],
-    d.snippets.length > 0 && [h("h2", {}, "Use it"), codePanel(d.snippets)],
-    d.changes.length > 0 && [h("h2", {}, "Changes"), changeLog(d.changes, false)]
+        h("td", {}, OUTCOMES[p.outcome] ?? p.outcome), h("td", { className: "why" }, fromServer(p.detail) || NONE))))))],
+    d.snippets.length > 0 && [h("h2", {}, t`Use it`), codePanel(d.snippets)],
+    d.changes.length > 0 && [h("h2", {}, t`Changes`), changeLog(d.changes, false)]
   ].flat(Infinity).filter(Boolean);
+}
+
+/** What a finished test reported. The one for capabilities is a list of field names and values. */
+function summaryText(text) {
+  if (lang === "en") return text;
+  const parts = text.split(", ").map((part) => part.split(": "));
+  return parts.every(([field, found]) => found && FIELD_NAMES[field])
+    ? parts.map(([field, found]) => `${FIELD_NAMES[field]}: ${fromServer(found)}`).join(comma) : fromServer(text);
 }
 
 function testPanel(m, suites) {
@@ -891,46 +923,46 @@ function testPanel(m, suites) {
   const off = (suite) => !status?.keySet || open.some((j) => suite === "all" || j.suite === suite);
   const clear = h("span", { className: "row" });
   const askFirst = h("button", {
-    type: "button", onclick: () => clear.replaceChildren("Delete all results of this model? This cannot be undone.",
-      h("button", { type: "button", className: "danger", onclick: () => act(async () => { await api("clear", { model: m.id }); await draw(); }, message) }, "Delete"),
-      h("button", { type: "button", onclick: () => clear.replaceChildren(askFirst) }, "Cancel"))
-  }, "Delete results");
+    type: "button", onclick: () => clear.replaceChildren(t`Delete all results of this model? This cannot be undone.`,
+      h("button", { type: "button", className: "danger", onclick: () => act(async () => { await api("clear", { model: m.id }); await draw(); }, message) }, t`Delete`),
+      h("button", { type: "button", onclick: () => clear.replaceChildren(askFirst) }, t`Cancel`))
+  }, t`Delete results`);
   clear.append(askFirst);
   return [
     h("div", { className: "row tests" }, h("div", { className: "nowbox" }, nowCell(m)),
-      testable(m) && testButton(m, message, m.callStyle === "address" ? "Check the address" : "Test now"),
+      testable(m) && testButton(m, message, m.callStyle === "address" ? t`Check the address` : t`Test now`),
       suites.map((suite) => h("button", { type: "button", disabled: off(suite), onclick: () => start(suite) }, SUITE_NAMES[suite])),
-      suites.length > 0 && h("button", { type: "button", disabled: off("all"), onclick: () => start("all") }, "Test everything"),
-      open.some((j) => j.manual) && h("button", { type: "button", onclick: () => act(() => api("stop", {}), message) }, "Stop"), clear),
-    h("p", { className: "under" }, !status?.keySet && "Set NVIDIA_API_KEY and start the app again to run tests. ",
-      last && h("span", { className: "soft small" }, `${SUITE_NAMES[last.suite]}, ${ago(last.finishedAt)}: ${last.summary}`), " ", message)
+      suites.length > 0 && h("button", { type: "button", disabled: off("all"), onclick: () => start("all") }, t`Test everything`),
+      open.some((j) => j.manual) && h("button", { type: "button", onclick: () => act(() => api("stop", {}), message) }, t`Stop`), clear),
+    h("p", { className: "under" }, !status?.keySet && t`Set NVIDIA_API_KEY and start the app again to run tests. `,
+      last && h("span", { className: "soft small" }, `${SUITE_NAMES[last.suite]}, ${ago(last.finishedAt)}: ${summaryText(last.summary)}`), " ", message)
   ];
 }
 
 function claimsTable({ model: m, measurements }) {
   const claimed = (claims) => (claims.length ? claims.map((c) => h("div", {}, `${value(c.value)} `, h("span", { className: "soft small" }, SOURCE_NAMES[c.source]))) : NONE);
   const row = (name, claims, found, detail, at) => h("tr", {}, h("th", { scope: "row" }, name), h("td", {}, claimed(claims)),
-    h("td", {}, found, at && h("small", {}, ago(at))), h("td", { className: "why" }, detail || NONE));
+    h("td", {}, found, at && h("small", {}, ago(at))), h("td", { className: "why" }, fromServer(detail) || NONE));
   const output = measurements.find((x) => x.field === "outputLimit");
   const c = m.context;
   return h("div", { className: "scroll" }, h("table", {},
-    h("thead", {}, h("tr", {}, ["", "Claimed", "Measured", "How it was measured"].map((t) => h("th", { scope: "col" }, t)))),
+    h("thead", {}, h("tr", {}, ["", t`Claimed`, t`Measured`, t`How it was measured`].map((name) => h("th", { scope: "col" }, name)))),
     h("tbody", {},
-      row("Context window", c.claims, c.basis === "measured" ? value(c.value) : c.basis === "at least" ? `at least ${value(c.value)}` : "not yet", c.detail, c.measuredAt),
-      output && row("Output limit", [], value(output.value), output.detail, output.measuredAt),
+      row(t`Context window`, c.claims, c.basis === "measured" ? value(c.value) : c.basis === "at least" ? t`at least ${value(c.value)}` : t`not yet`, c.detail, c.measuredAt),
+      output && row(t`Output limit`, [], value(output.value), output.detail, output.measuredAt),
       Object.entries(CAPABILITY_NAMES).map(([key, name]) => {
         const x = m.capabilities[key];
-        return row(name, x.claims, x.measured === null ? "not yet" : value(x.measured), x.detail, x.measuredAt);
+        return row(name, x.claims, x.measured === null ? t`not yet` : value(x.measured), x.detail, x.measuredAt);
       }))));
 }
 
 function taskTable(tasks) {
   return h("div", { className: "scroll" }, h("table", {},
-    h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Task"), h("th", { scope: "col", className: "num" }, "Correct"), h("th", { scope: "col" }, "Everything else"))),
+    h("thead", {}, h("tr", {}, h("th", { scope: "col" }, t`Task`), h("th", { scope: "col", className: "num" }, t`Correct`), h("th", { scope: "col" }, t`Everything else`))),
     h("tbody", {}, Object.entries(tasks).map(([task, outcomes]) => {
       const others = Object.entries(outcomes).filter(([o]) => o !== "ok");
       return h("tr", {}, h("th", { scope: "row" }, TASKS[task] ?? task), h("td", { className: "num" }, outcomes.ok ?? 0),
-        h("td", {}, others.map(([o, n]) => `${OUTCOMES[o] ?? o}: ${n}`).join(", ") || NONE));
+        h("td", {}, others.map(([o, n]) => `${OUTCOMES[o] ?? o}: ${n}`).join(comma) || NONE));
     }))));
 }
 
@@ -939,7 +971,7 @@ function failureChart(failures) {
   const rows = Object.entries(failures).sort((a, b) => b[1] - a[1]);
   const most = rows[0][1];
   return h("div", { className: "panel" }, h("table", { className: "bars" },
-    h("thead", { className: "unseen" }, h("tr", {}, ["Error", "Times"].map((t) => h("th", { scope: "col" }, t)))),
+    h("thead", { className: "unseen" }, h("tr", {}, [t`Error`, t`Times`].map((name) => h("th", { scope: "col" }, name)))),
     h("tbody", {}, rows.map(([name, n]) => {
       const bar = h("i");
       bar.style.width = `${(n / most) * 100}%`;
@@ -953,7 +985,7 @@ function codePanel(items) {
   const buttons = items.map((item) => h("button", { type: "button", onclick: () => show(item) }, item.title));
   const show = (item) => {
     code.textContent = item.code;
-    copy.replaceChildren(copyButton("Copy", item.code));
+    copy.replaceChildren(copyButton(t`Copy`, item.code));
     buttons.forEach((b, i) => b.setAttribute("aria-pressed", String(items[i] === item)));
   };
   show(items[0]);
@@ -976,7 +1008,7 @@ const dataTable = (title, columns, rows) => h("details", {}, h("summary", {}, ti
   h("tbody", {}, rows.map((r) => h("tr", {}, r.map((c) => h("td", {}, c))))))));
 
 function dayStrip(heartbeats, kept) {
-  const key = (t) => new Date(t).toLocaleDateString("sv-SE");
+  const key = (time) => new Date(time).toLocaleDateString("sv-SE");
   const perDay = new Map();
   for (let i = kept - 1; i >= 0; i -= 1) perDay.set(key(Date.now() - i * DAY), { ok: 0, total: 0 });
   for (const b of heartbeats) {
@@ -985,13 +1017,13 @@ function dayStrip(heartbeats, kept) {
     day.total += 1;
     if (b.outcome === "ok") day.ok += 1;
   }
-  const t = rules.thresholds.uptime;
-  const level = (d) => (d.total === 0 ? "" : d.ok / d.total >= t.good ? "good" : d.ok / d.total >= t.usable ? "limit" : "bad");
-  const text = (d) => (d.total === 0 ? "No test" : `${percent(d.ok / d.total)} (${d.ok} of ${d.total})`);
+  const limit = rules.thresholds.uptime;
+  const level = (d) => (d.total === 0 ? "" : d.ok / d.total >= limit.good ? "good" : d.ok / d.total >= limit.usable ? "limit" : "bad");
+  const text = (d) => (d.total === 0 ? t`No test` : t`${percent(d.ok / d.total)} (${d.ok} of ${d.total})`);
   const entries = [...perDay];
   const W = chartWidth();
   const cellWidth = Math.min(60, W / kept);
-  const svg = s("svg", { viewBox: `0 0 ${W} 60`, role: "img", "aria-label": `Uptime per day. ${entries.filter(([, d]) => d.total).length} of ${kept} days have tests.` });
+  const svg = s("svg", { viewBox: `0 0 ${W} 60`, role: "img", "aria-label": t`Uptime per day. ${entries.filter(([, d]) => d.total).length} of ${kept} days have tests.` });
   entries.forEach(([name, d], i) => {
     const cell = s("rect", { class: `day ${level(d)}`, x: i * cellWidth + 1, y: 1, width: cellWidth - 2, height: 36, rx: Math.min(4, cellWidth / 4) });
     cell.addEventListener("pointermove", (e) => showTip(e, text(d), name));
@@ -1000,11 +1032,11 @@ function dayStrip(heartbeats, kept) {
   });
   const label = (x, anchor, name) => { const el = s("text", { x, y: 55, "text-anchor": anchor }); el.textContent = name; svg.append(el); };
   if (kept > 3) label(1, "start", entries[0][0]);
-  label(kept * cellWidth - 1, "end", "today");
+  label(kept * cellWidth - 1, "end", t`today`);
   const key2 = (color, name) => h("li", {}, (() => { const i = h("i"); i.style.background = color; return i; })(), name);
   return h("div", { className: "panel" }, svg,
-    h("ul", { className: "legend" }, key2("var(--good)", `${percent(t.good)} or more`), key2("var(--warn)", `${percent(t.usable)} or more`), key2("var(--bad)", "less"), h("li", {}, "outline: no test")),
-    dataTable("Show as a table", ["Day", "Uptime"], entries.filter(([, d]) => d.total).reverse().map(([name, d]) => [name, text(d)])));
+    h("ul", { className: "legend" }, key2("var(--good)", t`${percent(limit.good)} or more`), key2("var(--warn)", t`${percent(limit.usable)} or more`), key2("var(--bad)", t`less`), h("li", {}, t`outline: no test`)),
+    dataTable(t`Show as a table`, [t`Day`, t`Uptime`], entries.filter(([, d]) => d.total).reverse().map(([name, d]) => [name, text(d)])));
 }
 
 /** Charts are drawn in the width they get, so that their text keeps its size. */
@@ -1012,26 +1044,26 @@ const chartWidth = () => Math.max(260, document.querySelector("main").clientWidt
 
 function latencyChart(heartbeats, kept) {
   const from = Date.now() - kept * DAY;
-  const points = heartbeats.filter((b) => !b.ours && Date.parse(b.at) >= from).map((b) => ({ ...b, t: Date.parse(b.at) }));
+  const points = heartbeats.filter((b) => !b.ours && Date.parse(b.at) >= from).map((b) => ({ ...b, time: Date.parse(b.at) }));
   const timed = points.filter((p) => p.outcome === "ok" && p.ttftMs !== null);
-  if (points.length === 0) return h("p", { className: "soft" }, "No automatic checks in this period. Pick the model in the Auto column and start the automatic tests to see a history.");
+  if (points.length === 0) return h("p", { className: "soft" }, t`No automatic checks in this period. Pick the model in the Auto column and start the automatic tests to see a history.`);
   const [W, H, L, R, T, B] = [chartWidth(), 220, 48, 8, 10, 26];
   const top = Math.max(1000, ...timed.map((p) => p.ttftMs));
   const step = [250, 500, 1000, 2000, 5000, 10_000, 20_000, 50_000, 100_000].find((n) => top / n <= 5) ?? 200_000;
   const max = Math.ceil(top / step) * step;
   const x = (at) => L + ((at - from) / (kept * DAY)) * (W - L - R);
   const y = (ms) => H - B - (ms / max) * (H - T - B);
-  const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `Time to first token, ${timed.length} answers and ${points.length - timed.length} failed requests.` });
+  const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": t`Time to first token, ${timed.length} answers and ${points.length - timed.length} failed requests.` });
   const text = (px, py, anchor, words) => { const el = s("text", { x: px, y: py, "text-anchor": anchor }); el.textContent = words; svg.append(el); };
   for (let v = 0; v <= max; v += step) {
     svg.append(s("line", { class: "grid", x1: L, x2: W - R, y1: y(v), y2: y(v) }));
-    text(L - 8, y(v) + 4, "end", `${v / 1000} s`);
+    text(L - 8, y(v) + 4, "end", t`${v / 1000} s`);
   }
   const marks = W < 500 ? 3 : 6;
   for (let i = 0; i <= marks; i += 1) {
     const at = from + (i / marks) * kept * DAY;
-    const name = kept === 1 ? new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : new Date(at).toLocaleDateString([], { month: "short", day: "numeric" });
-    text(x(at), H - 6, i === 0 ? "start" : i === marks ? "end" : "middle", i === marks ? "now" : name);
+    const name = kept === 1 ? new Date(at).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" }) : new Date(at).toLocaleDateString(locale, { month: "short", day: "numeric" });
+    text(x(at), H - 6, i === 0 ? "start" : i === marks ? "end" : "middle", i === marks ? t`now` : name);
   }
   // A line only joins neighbouring tests. A pause stays a gap.
   const pause = Math.max(3 * (status?.settings.every.availability || 30), 90) * 60_000;
@@ -1039,29 +1071,29 @@ function latencyChart(heartbeats, kept) {
   for (const p of points) {
     const run = runs.at(-1);
     if (p.outcome !== "ok" || p.ttftMs === null) runs.push([]);
-    else if (run?.length && p.t - run.at(-1).t <= pause) run.push(p);
+    else if (run?.length && p.time - run.at(-1).time <= pause) run.push(p);
     else runs.push([p]);
   }
   for (const run of runs) {
-    if (run.length === 1) svg.append(s("circle", { class: "lone", cx: x(run[0].t), cy: y(run[0].ttftMs), r: 4 }));
-    if (run.length > 1) svg.append(s("path", { class: "trace", d: run.map((p, i) => `${i ? "L" : "M"}${x(p.t).toFixed(1)} ${y(p.ttftMs).toFixed(1)}`).join("") }));
+    if (run.length === 1) svg.append(s("circle", { class: "lone", cx: x(run[0].time), cy: y(run[0].ttftMs), r: 4 }));
+    if (run.length > 1) svg.append(s("path", { class: "trace", d: run.map((p, i) => `${i ? "L" : "M"}${x(p.time).toFixed(1)} ${y(p.ttftMs).toFixed(1)}`).join("") }));
   }
-  for (const p of points.filter((q) => q.outcome !== "ok")) svg.append(s("path", { class: "fail", d: `M${x(p.t) - 5} ${H - B}h10l-5 -9z` }));
+  for (const p of points.filter((q) => q.outcome !== "ok")) svg.append(s("path", { class: "fail", d: `M${x(p.time) - 5} ${H - B}h10l-5 -9z` }));
   const cross = s("line", { class: "cross", y1: T, y2: H - B, visibility: "hidden" });
   svg.append(cross);
   svg.addEventListener("pointermove", (e) => {
     const box = svg.getBoundingClientRect();
     const at = ((e.clientX - box.left) / box.width) * W;
-    const p = points.reduce((best, q) => (Math.abs(x(q.t) - at) < Math.abs(x(best.t) - at) ? q : best));
-    cross.setAttribute("x1", x(p.t));
-    cross.setAttribute("x2", x(p.t));
+    const p = points.reduce((best, q) => (Math.abs(x(q.time) - at) < Math.abs(x(best.time) - at) ? q : best));
+    cross.setAttribute("x1", x(p.time));
+    cross.setAttribute("x2", x(p.time));
     cross.setAttribute("visibility", "visible");
     showTip(e, p.outcome === "ok" ? seconds(p.ttftMs) : OUTCOMES[p.outcome] ?? p.outcome, when(p.at));
   });
   svg.addEventListener("pointerleave", () => { cross.setAttribute("visibility", "hidden"); hideTip(); });
   return h("div", { className: "panel" }, svg,
-    points.length > timed.length && h("p", { className: "small soft" }, "Red triangles are failed requests."),
-    dataTable("Show as a table", ["When", "First token", "Tokens per second", "Result"], [...points].reverse().map((p) => [when(p.at), seconds(p.ttftMs), p.tokensPerSecond ?? NONE, p.outcome === "ok" ? "Answered" : OUTCOMES[p.outcome] ?? p.outcome])));
+    points.length > timed.length && h("p", { className: "small soft" }, t`Red triangles are failed requests.`),
+    dataTable(t`Show as a table`, [t`When`, t`First token`, t`Tokens per second`, t`Result`], [...points].reverse().map((p) => [when(p.at), seconds(p.ttftMs), p.tokensPerSecond ?? NONE, p.outcome === "ok" ? t`Answered` : OUTCOMES[p.outcome] ?? p.outcome])));
 }
 
 // ---------- Status line and updates ----------
@@ -1072,23 +1104,23 @@ async function poll() {
   try {
     status = await api("status");
   } catch {
-    $("notice").replaceChildren(h("p", {}, "The local server does not answer. Start it again with ", h("code", {}, "npm start"), "."));
+    $("notice").replaceChildren(h("p", {}, rich`The local server does not answer. Start it again with ${h("code", {}, "npm start")}.`));
     return;
   }
   const failed = status.sources.filter((x) => !x.ok);
   const lines = [];
-  if (!status.keySet) lines.push(h("p", {}, "Live tests are off, because ", h("code", {}, "NVIDIA_API_KEY"), " is not set. Set it in your shell and start the app again to measure uptime and tool calling."));
-  else if (status.keyRefused) lines.push(h("p", {}, "NVIDIA refuses the API key. Create a new one at build.nvidia.com, set ", h("code", {}, "NVIDIA_API_KEY"), " and start the app again."));
-  if (status.refreshing && status.listed === 0) lines.push(h("p", {}, "Reading the model list, cards and scores for the first time…"));
+  if (!status.keySet) lines.push(h("p", {}, rich`Live tests are off, because ${h("code", {}, "NVIDIA_API_KEY")} is not set. Set it in your shell and start the app again to measure uptime and tool calling.`));
+  else if (status.keyRefused) lines.push(h("p", {}, rich`NVIDIA refuses the API key. Create a new one at build.nvidia.com, set ${h("code", {}, "NVIDIA_API_KEY")} and start the app again.`));
+  if (status.refreshing && status.listed === 0) lines.push(h("p", {}, t`Reading the model list, cards and scores for the first time…`));
   if (failed.length) {
-    lines.push(h("p", {}, `Could not read ${failed.map((x) => `${SOURCE_NAMES[x.source] ?? x.source}${x.lastOkAt ? ` (showing data from ${when(x.lastOkAt)})` : ""}`).join(", ")}: ${failed[0].detail}`));
+    lines.push(h("p", {}, t`Could not read ${failed.map((x) => `${SOURCE_NAMES[x.source] ?? x.source}${x.lastOkAt ? t` (showing data from ${when(x.lastOkAt)})` : ""}`).join(comma)}: ${fromServer(failed[0].detail)}`));
   }
   $("notice").replaceChildren(...lines);
   const read = status.sources.find((x) => x.source === "nvidia-list")?.lastOkAt;
   $("freshness").textContent = [
-    read && `${status.listed} models, list read ${ago(read)}.`,
-    status.lastTestAt ? `Last test ${ago(status.lastTestAt)}.` : "No tests yet.",
-    status.automatic ? "Automatic tests are running." : "Automatic tests are off."
+    read && t`${status.listed} models, list read ${ago(read)}.`,
+    status.lastTestAt ? t`Last test ${ago(status.lastTestAt)}.` : t`No tests yet.`,
+    status.automatic ? t`Automatic tests are running.` : t`Automatic tests are off.`
   ].filter(Boolean).join(" ");
 
   const outcome = JSON.stringify([status.lastTestAt, status.jobs.map((j) => [j.id, j.finishedAt]), status.sources.map((x) => x.at)]);

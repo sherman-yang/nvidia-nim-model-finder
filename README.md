@@ -18,9 +18,10 @@ It runs on your computer. It is made for people who choose models for AI agents,
 - **Automatic tests, if you want them.** You pick the models and the intervals, and you start and stop them. They are off after every start.
 - **Clear verdicts.** Recommended, Usable with limits, Avoid or Not enough data, always with the reasons. There is no mystery total score.
 - **Reliability for agents.** Uptime, correct tool calls, finished multi-step tasks, and what went wrong.
-- **Sorted your way.** Click any column. Models without a value always come last.
+- **Sorted your way.** Click a column to see its best values first, again to turn the order round, and once more to stop sorting by it. More columns decide between equal values: click Uptime, then Intelligence, to see the smartest of the most reliable models. Models without a value always come last.
 - **Real limits.** Finds the deployed context window, which can be smaller than the model card says.
 - **Always current.** Notes when a model appears, disappears or silently changes. Old results and removed models are deleted by themselves.
+- **English and Chinese.** The page follows the language of your browser, and one button switches it. The words of NVIDIA stay as they are.
 - **Page and command line.** Both use the same data and rules, and every command that shows data can print JSON.
 
 ## Install
@@ -119,7 +120,7 @@ Your NVIDIA key goes only to NVIDIA. It is read from the environment and never s
 
 ## Settings
 
-Models, intervals and the time to keep results are chosen on the page. Everything else is an environment variable, and all but the keys have a default.
+Models, intervals, the time to keep results and the language are chosen on the page. Everything else is an environment variable, and all but the keys have a default.
 
 | Variable | Default | Meaning |
 |---|---|---|

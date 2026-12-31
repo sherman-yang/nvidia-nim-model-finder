@@ -21,4 +21,5 @@
 - Claimed and measured values stay separate, and nothing is estimated.
 - A new test says in [METHODOLOGY.md](METHODOLOGY.md) what it counts and how many requests it takes.
 - Documents change in English and Chinese together. `npm test` checks that both have the same structure.
+- Texts on the page have a Chinese version in `web/zh.js`. `npm test` names the ones that are missing. If you don't know Chinese, say so in the pull request.
 - No new packages at run time.

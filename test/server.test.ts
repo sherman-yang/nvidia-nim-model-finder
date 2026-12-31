@@ -61,7 +61,7 @@ test("serves the page and nothing outside of it", () => run(async ({ port }) => 
   const page = await request(port, "/");
   assert.equal(page.status, 200);
   assert.match(String(page.headers["content-security-policy"]), /default-src 'self'/);
-  for (const path of ["/app.js", "/styles.css", "/icon.svg"]) assert.equal((await request(port, path)).status, 200, path);
+  for (const path of ["/app.js", "/i18n.js", "/sort.js", "/zh.js", "/styles.css", "/icon.svg"]) assert.equal((await request(port, path)).status, 200, path);
   for (const path of ["/../package.json", "/%2e%2e/package.json", "/data/history.sqlite"]) assert.equal((await request(port, path)).status, 404, path);
 }));
 

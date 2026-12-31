@@ -19,6 +19,9 @@ const WEB = path.join(ROOT, "web");
 const FILES: Record<string, [file: string, type: string]> = {
   "/": ["index.html", "text/html; charset=utf-8"],
   "/app.js": ["app.js", "text/javascript; charset=utf-8"],
+  "/i18n.js": ["i18n.js", "text/javascript; charset=utf-8"],
+  "/sort.js": ["sort.js", "text/javascript; charset=utf-8"],
+  "/zh.js": ["zh.js", "text/javascript; charset=utf-8"],
   "/styles.css": ["styles.css", "text/css; charset=utf-8"],
   "/icon.svg": ["icon.svg", "image/svg+xml"]
 };

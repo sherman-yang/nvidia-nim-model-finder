@@ -93,6 +93,8 @@ nav a[aria-current] { background: var(--raised); color: var(--text); font-weight
   border-radius: 9px;
   padding: 6px 12px;
 }
+.theme + .theme { margin-left: -8px; }
+nav a, .theme { white-space: nowrap; }
 /* The table is the page: it gets the whole window. Prose inside it stays readable on its own. */
 main { padding: 20px 24px 60px; }
 main > p, .under, footer p { max-width: 90ch; }
@@ -296,18 +298,19 @@ thead th button {
   color: var(--muted);
   letter-spacing: 0.01em;
 }
-thead th[aria-sort] button { color: var(--text); }
+thead th.sorted button { color: var(--text); }
 .arrow { color: var(--muted); font-weight: 400; }
+.arrow sup { margin-left: 1px; color: var(--accent); font-size: 10px; font-weight: 700; line-height: 0; }
 td.num, th.num button { text-align: right; }
-td.num { font-variant-numeric: tabular-nums; }
+td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 tbody tr:hover td { background: color-mix(in srgb, var(--accent) 5%, transparent); }
 .models .name { position: sticky; left: 0; background: var(--surface); min-width: 215px; z-index: 1; }
 tbody tr:hover .name { background: color-mix(in srgb, var(--accent) 5%, var(--surface)); }
 .models .name a { color: var(--text); font-weight: 600; text-decoration: none; overflow-wrap: anywhere; }
 .models .name a:hover { color: var(--accent); text-decoration: underline; }
-.now { min-width: 196px; }
+.now { min-width: 232px; }
 .now > div { display: flex; align-items: flex-start; gap: 8px; justify-content: space-between; }
-.now .test { padding: 3px 10px; font-size: 12.5px; }
+.now .test { padding: 3px 10px; font-size: 12.5px; white-space: nowrap; }
 .why { min-width: 164px; }
 .why .verdict { font-weight: 600; }
 .nowbox { border: 1px solid var(--line); border-radius: 11px; padding: 10px 12px; background: var(--raised); }
@@ -364,6 +367,9 @@ tbody tr:hover .name { background: color-mix(in srgb, var(--accent) 5%, var(--su
 
 @media (max-width: 760px) {
   main, .top { padding-left: 13px; padding-right: 13px; }
+  .top { flex-wrap: wrap; gap: 6px 12px; }
+  nav { order: 1; width: 100%; }
+  nav a:first-child { margin-left: -12px; }
   .filterbox .opener { display: block; width: 100%; }
   .filterbox:not(.open) > div { display: none; }
   .scroll.tall { max-height: none; }

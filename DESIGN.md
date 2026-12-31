@@ -37,6 +37,9 @@ NIM API ── tests ── probes ──┘       │
 | `src/snippets.ts` | Example code for a model |
 | `src/server.ts` | Page and JSON API for this computer |
 | `src/cli.ts` | Command line |
+| `web/app.js` | The page |
+| `web/sort.js` | Sorting by several columns |
+| `web/i18n.js`, `web/zh.js` | Looks up a text in the chosen language, and the Chinese texts |
 
 ## Decisions
 
@@ -46,6 +49,7 @@ NIM API ── tests ── probes ──┘       │
 - **A source is used completely or not at all.** If a source fails, its last values stay, with their date. An empty model list counts as a failure, so that a hiccup does not look like a mass removal.
 - **Fixed distance between requests.** Bursts are not possible, because the limit belongs to the whole account. The distance is a little longer than the limit needs, and a request that would leave too late takes a new place, so no 60 seconds hold more than 39 requests.
 - **No packages at run time.** Node.js runs TypeScript directly and includes SQLite, so there is no build step and little that can become outdated.
+- **The English text is the key.** The code stays readable, and a text without a translation would show in English. `npm test` reads the code and fails when a text has no Chinese version. The server writes English only; the page recognises its sentences and translates them, and leaves what NVIDIA wrote as it is.
 - **No test without a person.** Tests spend your quota, so nothing runs until you press a button, and automatic tests are off after every start. The chosen models and intervals are remembered, the running state is not.
 - **A click is not a sample.** Results of the Test button are stored under their own name and never enter the uptime.
 - **Places of their own.** A silent model blocks its place for a minute. Tests that you start have eight places and automatic ones four, so neither waits for the other.
