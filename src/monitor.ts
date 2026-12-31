@@ -1,32 +1,53 @@
-// Decides which test is due and runs tests as jobs. All jobs share the one rate limiter.
+// Runs tests as jobs. All jobs share the one rate limiter. Nothing is tested until somebody asks:
+// automatic tests are off after every start and only cover the models the user picked.
 import type { Config } from "./config.ts";
-import type { Store } from "./db.ts";
+import type { Probe, Store } from "./db.ts";
 import { shorten } from "./errors.ts";
+import { Stopped } from "./nim.ts";
 import type { NimClient } from "./nim.ts";
-import { agentSuite, capabilitySuite, contextSuite, embeddingHeartbeat, heartbeat } from "./probes.ts";
+import { addressTest, agentSuite, capabilitySuite, contextSuite, embeddingHeartbeat, heartbeat, quickTest } from "./probes.ts";
+import { changeSettings, readSettings } from "./settings.ts";
 import { refresh } from "./sources.ts";
 import type { RefreshResult } from "./sources.ts";
 import { allViews, DAY } from "./view.ts";
 import type { ModelView } from "./view.ts";
 
-export const SUITES = ["heartbeat", "agent", "capability", "context"] as const;
-export type Suite = (typeof SUITES)[number];
+export type Suite = Probe["suite"];
+/** What a person can start. The automatic availability check is not among them, because it makes up the uptime. */
+export const MANUAL_SUITES = ["quick", "agent", "capability", "context"] as const satisfies readonly Suite[];
+/** Everything a person can ask for by name, including the check for a model with its own address. */
+export const BY_NAME = [...MANUAL_SUITES, "address"] as const satisfies readonly Suite[];
+
+/** What a person can start for one model, from the route NVIDIA documents for it. */
+export function suitesFor(model: Pick<ModelView, "callStyle" | "kind">): readonly Suite[] {
+  if (model.callStyle === "chat") return model.kind === "chat" ? MANUAL_SUITES : ["quick"];
+  if (model.callStyle === "embed") return ["quick"];
+  return model.callStyle === "address" ? ["address"] : [];
+}
+
+/** Models that automatic tests can cover: those that are really called, not only asked for. */
+export const canRunAutomatically = (model: Pick<ModelView, "callStyle">): boolean => model.callStyle === "chat" || model.callStyle === "embed";
 
 export interface Job {
   id: number;
   modelId: string;
   suite: Suite;
-  /** Asked for by a person, not by the schedule. */
+  /** Started by a person. Such jobs go first. */
   manual: boolean;
-  state: "waiting" | "running" | "done" | "failed";
+  state: "waiting" | "running" | "done" | "failed" | "stopped";
   startedAt: string | null;
   finishedAt: string | null;
   summary: string;
 }
 
-const PARALLEL = 4;
-const OTHER_MODELS_HOURS = 6;
+/** A silent model blocks its place for a minute, so tests that a person waits for have places of their own. */
+const PLACES = { manual: 8, automatic: 4 };
 const TICK_MS = 60_000;
+const MINUTE = 60_000;
+/** Protects against a list that was incomplete for a moment. */
+const KEEP_REMOVED_MS = DAY;
+
+const isOpen = (j: Job) => j.state === "waiting" || j.state === "running";
 
 export class Monitor {
   readonly #store: Store;
@@ -34,8 +55,9 @@ export class Monitor {
   readonly #config: Config;
   #jobs: Job[] = [];
   #nextId = 1;
-  #running = 0;
   #timer: NodeJS.Timeout | null = null;
+  #automatic = false;
+  #cleanedAt = 0;
   #refreshing: Promise<RefreshResult[]> | null = null;
   #idle: Array<() => void> = [];
 
@@ -45,8 +67,9 @@ export class Monitor {
     this.#config = config;
   }
 
-  get active(): boolean {
-    return this.#timer !== null;
+  /** True while automatic tests are switched on. */
+  get automatic(): boolean {
+    return this.#automatic;
   }
 
   get refreshing(): boolean {
@@ -65,31 +88,54 @@ export class Monitor {
     return this.#refreshing;
   }
 
-  start(): void {
+  /** Starts the housekeeping: reading the sources and deleting old data. It tests nothing. */
+  open(): void {
     if (this.#timer) return;
     this.#timer = setInterval(() => void this.#safeTick(), TICK_MS);
     void this.#safeTick();
   }
 
-  stop(): void {
+  close(): void {
     if (this.#timer) clearInterval(this.#timer);
     this.#timer = null;
-    this.#jobs = this.#jobs.filter((j) => j.state !== "waiting");
+    this.setAutomatic(false);
+    this.stop(true);
+  }
+
+  setAutomatic(on: boolean): void {
+    this.#automatic = on;
+    if (on) this.#queueDue(Date.now());
+    else this.stop(false);
+  }
+
+  /** Drops waiting jobs and ends running ones before their next request. */
+  stop(manual: boolean): void {
+    for (const j of this.#jobs) {
+      if (j.manual !== manual || !isOpen(j)) continue;
+      if (j.state === "waiting") j.finishedAt = new Date().toISOString();
+      j.state = "stopped";
+      j.summary = "stopped";
+    }
+    this.#wakeWaiters();
   }
 
   add(modelId: string, suite: Suite, manual = false): Job {
-    const open = this.#jobs.find((j) => j.modelId === modelId && j.suite === suite && (j.state === "waiting" || j.state === "running"));
-    if (open) return open;
+    const open = this.#jobs.find((j) => j.modelId === modelId && j.suite === suite && isOpen(j));
+    if (open) {
+      open.manual ||= manual;
+      this.#pump();
+      return open;
+    }
     const job: Job = { id: this.#nextId++, modelId, suite, manual, state: "waiting", startedAt: null, finishedAt: null, summary: "" };
     this.#jobs.push(job);
-    this.#jobs = [...this.#jobs.filter((j) => j.finishedAt).slice(-100), ...this.#jobs.filter((j) => !j.finishedAt)];
+    this.#jobs = [...this.#jobs.filter((j) => j.finishedAt).slice(-200), ...this.#jobs.filter((j) => !j.finishedAt)];
     this.#pump();
     return job;
   }
 
   /** Resolves when no job is waiting or running. */
   whenIdle(): Promise<void> {
-    if (this.#running === 0 && !this.#jobs.some((j) => j.state === "waiting")) return Promise.resolve();
+    if (!this.#jobs.some((j) => !j.finishedAt)) return Promise.resolve();
     return new Promise((resolve) => this.#idle.push(resolve));
   }
 
@@ -101,61 +147,102 @@ export class Monitor {
     }
   }
 
-  /** Reads the sources when they are old and queues every test that is due. */
   async tick(now = Date.now()): Promise<void> {
-    const older = (at: string | null | undefined, ms: number) => !at || now - Date.parse(at) >= ms;
     const list = this.#store.sourceRuns().find((s) => s.source === "nvidia-list");
     // After a failure try again every 15 minutes, not every minute.
-    if (older(list?.at, list?.ok === false ? 15 * 60_000 : this.#config.refreshHours * 3_600_000)) await this.refresh();
-    if (!this.#client.hasKey) return;
+    const wait = list?.ok === false ? 15 * MINUTE : this.#config.refreshHours * 60 * MINUTE;
+    if (!list || now - Date.parse(list.at) >= wait) await this.refresh();
+    if (now - this.#cleanedAt >= 60 * MINUTE) this.cleanUp(now);
+    if (this.#automatic) this.#queueDue(now);
+  }
 
-    for (const m of allViews(this.#store, now)) {
-      if (!m.listed || (m.kind !== "chat" && m.kind !== "embedding")) continue;
-      const last = m.stats.lastHeartbeat;
-      // A little early is fine: otherwise a 30-minute rhythm slips to 31 minutes.
-      const every = m.agentCandidate ? this.#config.heartbeatMinutes * 60_000 : OTHER_MODELS_HOURS * 3_600_000;
-      if (older(last?.at, every - TICK_MS / 2)) this.add(m.id, "heartbeat");
-      if (!m.agentCandidate || last?.outcome !== "ok") continue;
-      if (older(this.#store.lastProbeAt(m.id, "agent"), this.#config.agentTestHours * 3_600_000)) this.add(m.id, "agent");
-      if (older(this.#store.lastProbeAt(m.id, "capability"), this.#config.capabilityTestDays * DAY)) this.add(m.id, "capability");
-      if (older(this.#store.lastProbeAt(m.id, "context"), this.#config.capabilityTestDays * DAY)) this.add(m.id, "context");
+  /** Deletes what is older than the user wants, and models that left the list a day ago. */
+  cleanUp(now = Date.now()): { results: number; models: string[] } {
+    this.#cleanedAt = now;
+    const before = (ms: number) => new Date(now - ms).toISOString();
+    return this.#store.cleanUp(before(readSettings(this.#store).keepDays * DAY), before(KEEP_REMOVED_MS));
+  }
+
+  #queueDue(now: number): void {
+    if (!this.#client.hasKey) return;
+    const { watch, every } = readSettings(this.#store);
+    const views = allViews(this.#store, now);
+    const models = views.filter((m) => m.listed && canRunAutomatically(m) && watch.includes(m.id));
+    if (models.length < watch.length) changeSettings(this.#store, { watch: models.map((m) => m.id) }, new Set(models.map((m) => m.id)));
+
+    for (const j of this.#jobs) {
+      if (!j.manual && j.state === "waiting" && !watch.includes(j.modelId)) Object.assign(j, { state: "stopped", summary: "stopped", finishedAt: new Date(now).toISOString() });
+    }
+
+    for (const m of models) {
+      const due = (suite: Suite, minutes: number) => {
+        if (minutes === 0) return false;
+        const last = this.#store.lastRunAt(m.id, suite);
+        // A little early is fine. Otherwise a rhythm slips by a minute each time, and a weekly value expires before it is renewed.
+        const early = minutes >= 1440 ? 60 * MINUTE : TICK_MS / 2;
+        return !last || now - Date.parse(last) >= minutes * MINUTE - early;
+      };
+      if (due("heartbeat", every.availability)) this.add(m.id, "heartbeat");
+      // Longer tests are wasted on a model that does not answer.
+      if (m.kind !== "chat" || m.callStyle !== "chat" || m.stats.now?.outcome !== "ok") continue;
+      if (m.agentCandidate && due("agent", every.tools)) this.add(m.id, "agent");
+      if (due("capability", every.capabilities)) this.add(m.id, "capability");
+      if (due("context", every.capabilities)) this.add(m.id, "context");
     }
   }
 
   #pump(): void {
-    while (this.#running < PARALLEL) {
-      // Heartbeats go first, so that a long test does not leave a gap in the uptime history.
-      const waiting = this.#jobs.filter((j) => j.state === "waiting");
-      const job = waiting.find((j) => j.suite === "heartbeat") ?? waiting[0];
-      if (!job) break;
-      this.#running += 1;
-      job.state = "running";
-      job.startedAt = new Date().toISOString();
-      void this.#run(job).finally(() => {
-        this.#running -= 1;
-        this.#pump();
-      });
+    for (const [group, places] of Object.entries(PLACES)) {
+      const jobs = this.#jobs.filter((j) => j.manual === (group === "manual"));
+      let free = places - jobs.filter((j) => j.startedAt && !j.finishedAt).length;
+      // Availability checks go before long tests, so that those leave no gap in the uptime.
+      const waiting = jobs.filter((j) => j.state === "waiting").sort((a, b) => Number(b.suite === "heartbeat") - Number(a.suite === "heartbeat"));
+      for (const job of waiting) {
+        if (free <= 0) break;
+        free -= 1;
+        void this.#run(job).finally(() => this.#pump());
+      }
     }
-    if (this.#running === 0) for (const done of this.#idle.splice(0)) done();
+    this.#wakeWaiters();
+  }
+
+  #wakeWaiters(): void {
+    if (!this.#jobs.some((j) => !j.finishedAt)) for (const done of this.#idle.splice(0)) done();
   }
 
   async #run(job: Job): Promise<void> {
+    job.state = "running";
+    job.startedAt = new Date().toISOString();
     try {
       const model = allViews(this.#store).find((m) => m.id === job.modelId);
       if (!model) throw new Error("unknown model");
-      job.summary = await this.#test(model, job.suite, job.manual);
-      job.state = "done";
+      const summary = await this.#test(model, job);
+      if (isOpen(job)) Object.assign(job, { state: "done", summary });
     } catch (error) {
-      job.summary = shorten((error as Error).message);
-      job.state = "failed";
+      if (!(error instanceof Stopped) && isOpen(job)) Object.assign(job, { state: "failed", summary: shorten((error as Error).message) });
     }
+    // A stopped test was not finished, so it stays due.
+    if ((job.state as Job["state"]) !== "stopped") this.#store.noteRun(job.modelId, job.suite, job.startedAt);
     job.finishedAt = new Date().toISOString();
   }
 
-  #test(model: ModelView, suite: Suite, manual: boolean): Promise<string> {
-    const tester = { client: this.#client, store: this.#store };
-    if (suite === "heartbeat") return model.kind === "embedding" ? embeddingHeartbeat(tester, model.id) : heartbeat(tester, model.id);
-    if (model.kind !== "chat") throw new Error("this test needs a chat model");
+  #test(model: ModelView, { suite, ...job }: Job): Promise<string> {
+    // A check somebody started waits longer: a model that needs two minutes is slow, not dead.
+    const waiting = suite === "quick" || suite === "address";
+    const client = this.#client.forJob(
+      () => this.#jobs.find((j) => j.id === job.id)?.state === "stopped",
+      waiting ? { idleTimeoutMs: this.#config.slowTimeoutMs } : {}
+    );
+    const tester = { client, store: this.#store };
+    const embedding = model.callStyle === "embed";
+    if (suite === "address") {
+      if (!model.endpoint) throw new Error("this model has no address to check");
+      return addressTest(tester, model.id, model.endpoint);
+    }
+    if (model.callStyle === "none") throw new Error("NVIDIA offers no web address for this model");
+    if (suite === "heartbeat") return (embedding ? embeddingHeartbeat : heartbeat)(tester, model.id);
+    if (suite === "quick") return quickTest(tester, model.id, { embedding, tools: model.agentCandidate });
+    if (model.kind !== "chat" || model.callStyle !== "chat") throw new Error("this test needs a chat model");
     if (suite === "agent") return agentSuite(tester, model.id);
     if (suite === "capability") {
       return capabilitySuite(tester, model.id, {
@@ -167,7 +254,7 @@ export class Monitor {
     return contextSuite(tester, model.id, {
       claimed: claimed.length ? Math.max(...claimed) : null,
       // The long input is several megabytes: only while the window is unknown, or when somebody asks.
-      sendLongInput: manual || model.context.basis === "claimed" || model.context.basis === null
+      sendLongInput: job.manual || model.context.basis === "claimed" || model.context.basis === null
     });
   }
 }

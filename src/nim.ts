@@ -1,5 +1,5 @@
 // Streaming client for the hosted OpenAI-compatible API. Every request passes the limiter.
-import { classifyHttpError, shorten } from "./errors.ts";
+import { classifyAddress, classifyHttpError, shorten } from "./errors.ts";
 import type { Outcome } from "./errors.ts";
 import type { Limiter } from "./limiter.ts";
 
@@ -48,6 +48,14 @@ export interface NimClientOptions {
   hardTimeoutMs: number;
   maxRetries429: number;
   backoff429Ms: number;
+  /** Asked before every request. When it says true, nothing more is sent. */
+  stopped?: () => boolean;
+}
+
+export class Stopped extends Error {
+  constructor() {
+    super("stopped");
+  }
 }
 
 interface StreamState {
@@ -140,8 +148,53 @@ export class NimClient {
     return this.#o.apiKey !== "";
   }
 
+  /** The same client for one job that can be stopped between two requests. */
+  forJob(stopped: () => boolean, patch: Partial<NimClientOptions> = {}): NimClient {
+    return new NimClient({ ...this.#o, ...patch, stopped });
+  }
+
   chat(request: ChatRequest, { idleTimeoutMs = this.#o.idleTimeoutMs } = {}): Promise<ChatResult> {
     return this.#paced(() => this.#send("/chat/completions", { ...request, stream: true }, idleTimeoutMs));
+  }
+
+  /**
+   * Asks a model's own address whether it is there, with an empty request. The model itself is
+   * never run, so this costs no tokens. Only NVIDIA's own addresses are called.
+   */
+  probe(url: string, method: string, { idleTimeoutMs = this.#o.idleTimeoutMs } = {}): Promise<ChatResult> {
+    if (!/^https:\/\/[a-z0-9-]+\.api\.nvidia\.com\/[A-Za-z0-9._~/-]*$/.test(url) && !url.startsWith(`${this.#o.baseUrl}/`)) {
+      return Promise.reject(new Error("this is not an address of NVIDIA's API"));
+    }
+    return this.#paced(async () => {
+      const startedAt = performance.now();
+      const blank: ChatResult = {
+        outcome: "ok", httpStatus: null, ttftMs: null, totalMs: 0, content: "", reasoning: "",
+        toolCalls: [], finishReason: null, promptTokens: null, completionTokens: null, error: ""
+      };
+      try {
+        const response = await fetch(url, {
+          method,
+          redirect: "error",
+          headers: {
+            Accept: "application/json",
+            ...(method === "POST" ? { "Content-Type": "application/json" } : {}),
+            ...(this.#o.apiKey ? { Authorization: `Bearer ${this.#o.apiKey}` } : {})
+          },
+          body: method === "POST" ? "{}" : undefined,
+          signal: AbortSignal.timeout(idleTimeoutMs)
+        });
+        const text = (await response.text()).slice(0, 4000);
+        const outcome = classifyAddress(response.status, text);
+        const result = { ...blank, outcome, httpStatus: response.status, totalMs: Math.round(performance.now() - startedAt), error: outcome === "ok" ? "" : text };
+        return { result, retryMs: response.status === 429 ? Number(response.headers.get("retry-after")) * 1000 || null : null };
+      } catch (error) {
+        const name = (error as Error).name;
+        return {
+          result: { ...blank, outcome: name === "TimeoutError" ? "timeout" : "network_error", totalMs: Math.round(performance.now() - startedAt), error: shorten((error as Error).message) },
+          retryMs: null
+        };
+      }
+    });
   }
 
   /** One short text to an embedding model. The answer counts as ok when it holds a vector. */
@@ -151,7 +204,9 @@ export class NimClient {
 
   async #paced(send: () => Promise<{ result: ChatResult; retryMs: number | null }>): Promise<ChatResult> {
     for (let attempt = 0; ; attempt += 1) {
+      if (this.#o.stopped?.()) throw new Stopped();
       await this.#o.limiter.reserve();
+      if (this.#o.stopped?.()) throw new Stopped();
       const { result, retryMs } = await send();
       if (result.outcome !== "rate_limited") return result;
       this.#o.limiter.backoff(retryMs ?? this.#o.backoff429Ms * 2 ** attempt);

@@ -54,7 +54,7 @@ test("the method page names the limits that are really used", () => {
   const { thresholds: t } = loadRules();
   const page = read("METHODOLOGY.md");
   for (const [name, limit, samples] of [
-    ["Uptime, 7 days", t.uptime, t.minHeartbeats], ["Tool-call success", t.tools, t.minToolTasks], ["Multi-step success", t.multiStep, t.minMultiStep]
+    ["Uptime", t.uptime, t.minHeartbeats], ["Tool-call success", t.tools, t.minToolTasks], ["Multi-step success", t.multiStep, t.minMultiStep]
   ] as const) {
     assert.ok(page.includes(`| ${name} | ${percent(limit.good)} | ${percent(limit.usable)} | ${samples} |`), name);
   }

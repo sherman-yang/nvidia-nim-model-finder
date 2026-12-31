@@ -2,7 +2,7 @@
 
 [中文](DESIGN.zh-CN.md)
 
-NIM Model Finder answers one question: which hosted NVIDIA NIM model should I use for this? Everything else is evidence for the answer.
+NIM Model Finder answers one question: which hosted NVIDIA NIM model should I use for this? The page is a table with filters, and everything in it is evidence for the answer.
 
 ## Overview
 
@@ -20,6 +20,7 @@ NIM API ── tests ── probes ──┘       │
 | File | Task |
 |---|---|
 | `src/config.ts` | Reads and checks the environment variables |
+| `src/catalog.ts` | Reads NVIDIA's catalogue pages for machines |
 | `src/sources.ts` | Reads the model list, cards, metadata and scores |
 | `src/card.ts` | Finds limits in the text of a model card |
 | `src/identity.ts` | Decides which names mean the same model |
@@ -29,7 +30,8 @@ NIM API ── tests ── probes ──┘       │
 | `src/nim.ts` | Sends a request, reads the stream and names the outcome |
 | `src/errors.ts` | Sorts error texts of the hosted API |
 | `src/probes.ts` | The tests |
-| `src/monitor.ts` | Decides what is due and runs it |
+| `src/monitor.ts` | Runs the tests you start, the automatic ones, and the clean-up |
+| `src/settings.ts` | Models, intervals and keeping time that you choose on the page |
 | `src/view.ts` | Joins everything known about a model |
 | `src/rules.ts` | Turns it into verdicts with reasons |
 | `src/snippets.ts` | Example code for a model |
@@ -44,13 +46,17 @@ NIM API ── tests ── probes ──┘       │
 - **A source is used completely or not at all.** If a source fails, its last values stay, with their date. An empty model list counts as a failure, so that a hiccup does not look like a mass removal.
 - **Fixed distance between requests.** Bursts are not possible, because the limit belongs to the whole account.
 - **No packages at run time.** Node.js runs TypeScript directly and includes SQLite, so there is no build step and little that can become outdated.
+- **No test without a person.** Tests spend your quota, so nothing runs until you press a button, and automatic tests are off after every start. The chosen models and intervals are remembered, the running state is not.
+- **A click is not a sample.** Results of the Test button are stored under their own name and never enter the uptime.
+- **Places of their own.** A silent model blocks its place for a minute. Tests that you start have eight places and automatic ones four, so neither waits for the other.
+- **Stop means stop.** Waiting tests are dropped, and a running one ends before its next request. A stopped test stays due.
 - **Only this computer.** Tests spend your quota. The server therefore refuses other host names, other websites and plain forms.
 
 ## Data
 
-`data/history.sqlite` holds the history. Claims (`facts`) and measurements are in separate tables, and each value has its source and time. Every single test is kept, so each percentage can be recalculated.
+`data/history.sqlite` holds the history. Claims (`facts`) and measurements are in separate tables, and each value has its source and time. Every single test is kept for the time you choose, so each percentage can be recalculated. The app deletes older results when it starts, every hour, and when you shorten the time.
 
-The first reading of a source is the starting point. From then on, differences go into `changes`.
+The first reading of a source is the starting point. From then on, differences go into `changes`. A model that is missing from a complete list is hidden at once and deleted after 24 hours, in case the list was incomplete for a moment.
 
 ## Checks
 

@@ -44,7 +44,7 @@ const measured = ({ store }: Tester, modelId: string, field: string, value: unkn
 
 // ---------- Heartbeat ----------
 
-export async function heartbeat(t: Tester, modelId: string): Promise<string> {
+export async function heartbeat(t: Tester, modelId: string, suite: "heartbeat" | "quick" = "heartbeat"): Promise<string> {
   const request: ChatRequest = {
     model: modelId,
     messages: [user("Count from 1 to 50. Write only the numbers, separated by spaces.")],
@@ -57,19 +57,32 @@ export async function heartbeat(t: Tester, modelId: string): Promise<string> {
     if (/stream_options/i.test(r.error)) delete request.stream_options;
     else if (/max_tokens/i.test(r.error)) delete request.max_tokens;
     else {
-      record(t, modelId, "heartbeat", "count", r);
+      record(t, modelId, suite, "count", r);
       return r.outcome;
     }
     r = await t.client.chat(request);
   }
-  record(t, modelId, "heartbeat", "count", r);
+  record(t, modelId, suite, "count", r);
   if (r.reasoning || /<think>/i.test(r.content)) measured(t, modelId, "reasoning", "on by default", "the default answer contains reasoning");
   return r.outcome;
 }
 
-export async function embeddingHeartbeat(t: Tester, modelId: string): Promise<string> {
+export async function embeddingHeartbeat(t: Tester, modelId: string, suite: "heartbeat" | "quick" = "heartbeat"): Promise<string> {
   const r = await t.client.embed(modelId, "The quick brown fox jumps over the lazy dog.");
-  record(t, modelId, "heartbeat", "embed", r);
+  record(t, modelId, suite, "embed", r);
+  return r.outcome;
+}
+
+/**
+ * For a model that is not called with messages: asks its own address, with an empty request, whether
+ * it is there and takes our key. The model is not run, so this proves nothing about its answers.
+ */
+export async function addressTest(t: Tester, modelId: string, endpoint: { url: string; method: string }): Promise<string> {
+  const r = await t.client.probe(endpoint.url, endpoint.method);
+  const detail = r.outcome === "ok" && r.httpStatus !== null && r.httpStatus >= 400
+    ? `the address is there and took our key; it answered ${r.httpStatus} because the request was empty`
+    : r.error;
+  record(t, modelId, "address", "address", { ...r, error: detail });
   return r.outcome;
 }
 
@@ -203,6 +216,18 @@ async function multiStep(t: Tester, modelId: string): Promise<{ last: ChatResult
     finishReason: null, promptTokens: null, completionTokens: null, error: ""
   };
   return { last, judged: bad("loop", "still calling tools after 6 steps") };
+}
+
+/** For a person who wants to know now: does it answer, and does it call a tool correctly? */
+export async function quickTest(t: Tester, modelId: string, { embedding, tools }: { embedding: boolean; tools: boolean }): Promise<string> {
+  const outcome = await (embedding ? embeddingHeartbeat : heartbeat)(t, modelId, "quick");
+  if (outcome !== "ok" || !tools) return outcome;
+  const [task] = SINGLE_TASKS;
+  const r = await ask(t, modelId, [user(task.prompt)]);
+  const judged = judge(r, task.check);
+  record(t, modelId, "quick", task.name, r, judged);
+  if (r.toolCalls.length > 0) measured(t, modelId, "tools", true, "returned a tool call");
+  return `ok, tool call: ${judged.outcome}`;
 }
 
 export async function agentSuite(t: Tester, modelId: string): Promise<string> {

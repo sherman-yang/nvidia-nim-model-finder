@@ -14,15 +14,16 @@ export interface Config {
   port: number;
   dataDir: string;
   rpm: number;
-  heartbeatMinutes: number;
-  agentTestHours: number;
-  capabilityTestDays: number;
   refreshHours: number;
   idleTimeoutMs: number;
+  /** A test somebody is waiting for may wait longer, because some models really are this slow. */
+  slowTimeoutMs: number;
   hardTimeoutMs: number;
   maxRetries429: number;
   backoff429Ms: number;
   nimBase: string;
+  siteBase: string;
+  nvcfBase: string;
   ngcBase: string;
   ngcOrg: string;
   modelsDevUrl: string;
@@ -42,23 +43,32 @@ function num(env: Env, name: string, fallback: number, min: number, max: number)
   return value;
 }
 
+/** The page has no login, and its tests spend the owner's quota. So it stays on this computer. */
+function localHost(env: Env): string {
+  const host = env.HOST?.trim() || "127.0.0.1";
+  if (host !== "127.0.0.1" && host !== "localhost") {
+    throw new Error(`HOST must be 127.0.0.1 or localhost, but it is "${host}". The page is only for this computer.`);
+  }
+  return host;
+}
+
 export function loadConfig(env: Env = process.env): Config {
   return {
     apiKey: (env.NVIDIA_API_KEY ?? "").trim(),
     artificialAnalysisKey: (env.ARTIFICIAL_ANALYSIS_API_KEY ?? "").trim(),
-    host: env.HOST?.trim() || "127.0.0.1",
+    host: localHost(env),
     port: num(env, "PORT", 4920, 0, 65535),
     dataDir: path.resolve(ROOT, env.NIM_DATA_DIR?.trim() || "data"),
     rpm: num(env, "NIM_RPM", MAX_RPM, 1, MAX_RPM),
-    heartbeatMinutes: num(env, "HEARTBEAT_MINUTES", 30, 5, 1440),
-    agentTestHours: num(env, "AGENT_TEST_HOURS", 24, 1, 720),
-    capabilityTestDays: num(env, "CAPABILITY_TEST_DAYS", 7, 1, 90),
     refreshHours: num(env, "REFRESH_HOURS", 12, 1, 720),
     idleTimeoutMs: num(env, "IDLE_TIMEOUT_MS", 60_000, 50, 600_000),
+    slowTimeoutMs: num(env, "SLOW_TIMEOUT_MS", 180_000, 50, 600_000),
     hardTimeoutMs: num(env, "HARD_TIMEOUT_MS", 300_000, 100, 1_800_000),
     maxRetries429: num(env, "MAX_429_RETRIES", 2, 0, 5),
     backoff429Ms: num(env, "BACKOFF_429_MS", 10_000, 1, 600_000),
     nimBase: env.NIM_API_BASE?.trim() || "https://integrate.api.nvidia.com/v1",
+    siteBase: env.NIM_SITE_BASE?.trim() || "https://build.nvidia.com",
+    nvcfBase: env.NVCF_BASE?.trim() || "https://api.nvcf.nvidia.com/v2",
     ngcBase: env.NGC_BASE?.trim() || "https://api.ngc.nvidia.com/v2",
     ngcOrg: env.NGC_ORG?.trim() || "qc69jvmznzxy",
     modelsDevUrl: env.MODELS_DEV_URL?.trim() || "https://models.dev/api.json",

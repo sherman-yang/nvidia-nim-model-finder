@@ -5,11 +5,13 @@ import path from "node:path";
 import { ROOT } from "./config.ts";
 import type { Config } from "./config.ts";
 import type { Store } from "./db.ts";
-import { OURS } from "./errors.ts";
-import { SUITES } from "./monitor.ts";
-import type { Monitor, Suite } from "./monitor.ts";
-import { find, SORTS } from "./rules.ts";
+import { OURS, shorten } from "./errors.ts";
+import { canRunAutomatically, suitesFor } from "./monitor.ts";
+import type { Monitor } from "./monitor.ts";
+import type { NimClient } from "./nim.ts";
+import { ANY_PURPOSE, find, judgeAll, SORTS } from "./rules.ts";
 import type { FindOptions, Rules, Sort } from "./rules.ts";
+import { changeSettings, INTERVALS, KEEP_DAYS, readSettings, requestsPerDay } from "./settings.ts";
 import { snippets } from "./snippets.ts";
 import { allViews, DAY } from "./view.ts";
 
@@ -24,6 +26,7 @@ const FILES: Record<string, [file: string, type: string]> = {
 export interface App {
   store: Store;
   monitor: Monitor;
+  client: NimClient;
   config: Config;
   rules: Rules;
 }
@@ -57,7 +60,7 @@ async function readJson(request: http.IncomingMessage): Promise<Record<string, u
   let text = "";
   for await (const chunk of request) {
     text += chunk;
-    if (text.length > 10_000) throw new HttpError(413, "too much data");
+    if (text.length > 100_000) throw new HttpError(413, "too much data");
   }
   try {
     const value = JSON.parse(text || "{}");
@@ -86,7 +89,7 @@ export function findOptions(query: URLSearchParams): FindOptions {
 function modelDetail(app: App, id: string) {
   const model = allViews(app.store).find((m) => m.id === id);
   if (!model) throw new HttpError(404, "unknown model");
-  const probes = app.store.probes({ modelId: id, since: new Date(Date.now() - 30 * DAY).toISOString() });
+  const probes = app.store.probes({ modelId: id, since: new Date(Date.now() - readSettings(app.store).keepDays * DAY).toISOString() });
   const tasks: Record<string, Record<string, number>> = {};
   for (const p of probes) {
     if (p.suite !== "agent") continue;
@@ -95,7 +98,8 @@ function modelDetail(app: App, id: string) {
   }
   return {
     model,
-    heartbeats: probes.filter((p) => p.suite === "heartbeat").map((p) => ({
+    // An address check is this model's availability check, so both belong in the same history.
+    heartbeats: probes.filter((p) => p.suite === "heartbeat" || p.suite === "address").map((p) => ({
       at: p.at, outcome: p.outcome, ttftMs: p.ttftMs, tokensPerSecond: p.tokensPerSecond, ours: OURS.has(p.outcome)
     })),
     tasks,
@@ -108,23 +112,68 @@ function modelDetail(app: App, id: string) {
   };
 }
 
+const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+
+/**
+ * Asks NVIDIA about a name that is not in the catalogue. A model that has been taken down answers
+ * with the day its endpoint ended, so a search for it can say so instead of showing nothing.
+ */
+async function lookup(app: App, raw: string) {
+  const name = raw.trim();
+  if (!MODEL_NAME.test(name)) throw new HttpError(400, "give a name of the form publisher/model");
+  if (!app.config.apiKey) throw new HttpError(409, "NVIDIA_API_KEY is not set");
+  if (allViews(app.store).some((m) => m.id === name)) throw new HttpError(409, "this model is in the catalogue already");
+  const r = await app.client.chat({ model: name, messages: [{ role: "user", content: "Hi" }], max_tokens: 1 });
+  const endedOn = /end of life on\s+(\d{4}-\d{2}-\d{2})/i.exec(r.error)?.[1] ?? null;
+  const state = endedOn ? "retired" : r.outcome === "unavailable" ? "unknown" : r.outcome === "ok" ? "answers" : "error";
+  return { name, state, endedOn, httpStatus: r.httpStatus, detail: shorten(r.error) };
+}
+
+/** Asked for every second while tests run, so it reads only what it needs. */
 function status(app: App) {
-  const models = allViews(app.store);
-  const beats = models.map((m) => m.stats.lastHeartbeat).filter((b) => b !== null);
-  const newest = beats.reduce<string | null>((max, b) => (!max || b.at > max ? b.at : max), null);
-  const recent = beats.filter((b) => newest && Date.parse(newest) - Date.parse(b.at) < 10 * 60_000);
+  const latest = app.store.latestProbes(5);
+  const jobs = app.monitor.jobs();
   return {
     keySet: app.config.apiKey !== "",
-    keyRefused: recent.length > 0 && recent.every((b) => b.outcome === "auth_error"),
-    monitoring: app.monitor.active && app.config.apiKey !== "",
+    keyRefused: latest.length > 0 && Date.now() - Date.parse(latest[0].at) < 10 * 60_000 && latest.every((p) => p.outcome === "auth_error"),
+    automatic: app.monitor.automatic,
+    settings: readSettings(app.store),
     refreshing: app.monitor.refreshing,
-    heartbeatMinutes: app.config.heartbeatMinutes,
-    listed: models.filter((m) => m.listed).length,
-    agentCandidates: models.filter((m) => m.listed && m.agentCandidate).length,
-    lastHeartbeatAt: newest,
+    listed: app.store.models().filter((m) => m.listed).length,
+    lastTestAt: latest[0]?.at ?? null,
     sources: app.store.sourceRuns(),
-    jobs: app.monitor.jobs().slice(0, 30)
+    jobs: [...jobs.filter((j) => !j.finishedAt), ...jobs.filter((j) => j.finishedAt).slice(0, 60)]
   };
+}
+
+/** What the settings panel needs to explain the choice. */
+function plan(app: App, keepDays: number) {
+  const settings = readSettings(app.store);
+  return {
+    settings, intervals: INTERVALS, keepChoices: KEEP_DAYS,
+    requestsPerDay: requestsPerDay(settings, allViews(app.store)),
+    stored: app.store.countBefore("9999"),
+    olderThanKeep: app.store.countBefore(new Date(Date.now() - keepDays * DAY).toISOString())
+  };
+}
+
+function startTests(app: App, body: Record<string, unknown>) {
+  if (!app.config.apiKey) throw new HttpError(409, "NVIDIA_API_KEY is not set");
+  if (!Array.isArray(body.models) || body.models.length === 0) throw new HttpError(400, "models must be a list of model names");
+  const known = new Map(allViews(app.store).map((m) => [m.id, m]));
+  // Check everything first, so that a wrong name does not leave half of the tests started.
+  const wanted = body.models.map((id) => {
+    const model = known.get(id as string);
+    if (!model) throw new HttpError(404, `unknown model: ${String(id).slice(0, 100)}`);
+    const possible = suitesFor(model);
+    // "check" is the short test for this model, whichever one that is.
+    const suites = body.suite === "all" ? possible
+      : body.suite === "check" ? possible.filter((s) => s === "quick" || s === "address")
+      : possible.filter((s) => s === body.suite);
+    if (suites.length === 0) throw new HttpError(400, `possible tests for ${model.id}: ${possible.join(", ") || "none"}`);
+    return { model, suites };
+  });
+  return wanted.flatMap(({ model, suites }) => suites.map((suite) => app.monitor.add(model.id, suite, true)));
 }
 
 async function api(app: App, request: http.IncomingMessage, url: URL): Promise<unknown> {
@@ -133,8 +182,14 @@ async function api(app: App, request: http.IncomingMessage, url: URL): Promise<u
     case "GET /api/status": return status(app);
     case "GET /api/rules": return app.rules;
     case "GET /api/models": return allViews(app.store);
+    case "GET /api/table": {
+      const id = url.searchParams.get("purpose") ?? ANY_PURPOSE.id;
+      const purpose = [ANY_PURPOSE, ...app.rules.presets].find((p) => p.id === id) ?? ANY_PURPOSE;
+      return judgeAll(allViews(app.store), purpose, app.rules.thresholds);
+    }
     case "GET /api/model": return modelDetail(app, url.searchParams.get("id") ?? "");
     case "GET /api/changes": return app.store.changes();
+    case "GET /api/lookup": return await lookup(app, url.searchParams.get("name") ?? "");
     case "GET /api/find": {
       const id = url.searchParams.get("preset") ?? app.rules.presets[0].id;
       const preset = app.rules.presets.find((p) => p.id === id);
@@ -144,15 +199,35 @@ async function api(app: App, request: http.IncomingMessage, url: URL): Promise<u
     case "POST /api/refresh":
       await readJson(request);
       return app.monitor.refresh();
-    case "POST /api/test": {
-      const body = await readJson(request);
-      if (!app.config.apiKey) throw new HttpError(409, "NVIDIA_API_KEY is not set");
-      const model = allViews(app.store).find((m) => m.id === body.model);
-      if (!model) throw new HttpError(404, "unknown model");
-      const possible: readonly Suite[] = model.kind === "chat" ? SUITES : model.kind === "embedding" ? ["heartbeat"] : [];
-      const wanted = body.suite === "all" ? possible : possible.filter((s) => s === body.suite);
-      if (wanted.length === 0) throw new HttpError(400, `possible tests for this model: ${possible.join(", ") || "none"}`);
-      return wanted.map((suite) => app.monitor.add(model.id, suite, true));
+    case "POST /api/test": return startTests(app, await readJson(request));
+    case "POST /api/stop":
+      await readJson(request);
+      app.monitor.stop(true);
+      return status(app);
+    case "POST /api/automatic": {
+      const { on } = await readJson(request);
+      if (typeof on !== "boolean") throw new HttpError(400, "on must be true or false");
+      if (on && !app.config.apiKey) throw new HttpError(409, "NVIDIA_API_KEY is not set");
+      if (on && readSettings(app.store).watch.length === 0) throw new HttpError(409, "pick at least one model first");
+      app.monitor.setAutomatic(on);
+      return status(app);
+    }
+    case "GET /api/plan": return plan(app, Number(url.searchParams.get("keepDays")) || readSettings(app.store).keepDays);
+    case "POST /api/settings": {
+      const change = await readJson(request);
+      try {
+        changeSettings(app.store, change, new Set(allViews(app.store).filter((m) => m.listed && canRunAutomatically(m)).map((m) => m.id)));
+      } catch (error) {
+        throw new HttpError(400, (error as Error).message);
+      }
+      if (change.keepDays !== undefined) app.monitor.cleanUp();
+      if (app.monitor.automatic) app.monitor.setAutomatic(readSettings(app.store).watch.length > 0);
+      return plan(app, readSettings(app.store).keepDays);
+    }
+    case "POST /api/clear": {
+      const { model } = await readJson(request);
+      if (model !== undefined && !app.store.models().some((m) => m.id === model)) throw new HttpError(404, "unknown model");
+      return { deleted: app.store.clearResults(model as string | undefined) };
     }
     default: throw new HttpError(404, "not found");
   }

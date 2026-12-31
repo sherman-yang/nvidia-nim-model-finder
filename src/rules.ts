@@ -80,7 +80,7 @@ export const tokens = (value: number): string => {
 
 function rateReason(name: string, r: Rate, minimum: number, limits: { good: number; usable: number }): Reason {
   if (r.rate === null || r.total < minimum) {
-    return { level: "unknown", text: `${name}: ${r.total} of ${minimum} needed samples`, samples: `${name.split(",")[0].toLowerCase()} ${r.total} of ${minimum}` };
+    return { level: "unknown", text: `${name}: ${r.total} of ${minimum} needed samples`, samples: `${name.toLowerCase()} ${r.total} of ${minimum}` };
   }
   // Often such a model is simply not served on the standard endpoint, which "0%" would not tell.
   const text = r.ok === 0 ? `${name}: never succeeded in ${r.total} tries` : `${name}: ${percent(r.rate)} (${r.ok} of ${r.total})`;
@@ -124,8 +124,8 @@ export function evaluate(model: ModelView, preset: Preset, t: Thresholds, option
   if (needs.has("structuredOutput")) reasons.push(capabilityReason(model, "structuredOutput", "JSON schema output"));
 
   // "Not found" is a clear answer. It needs no twenty samples.
-  if (model.stats.lastHeartbeat?.outcome === "unavailable") reasons.push({ level: "bad", text: "Listed, but not available: NVIDIA answered “not found”" });
-  else reasons.push(rateReason("Uptime, 7 days", model.stats.uptime7d, t.minHeartbeats, t.uptime));
+  if (model.stats.now?.outcome === "unavailable") reasons.push({ level: "bad", text: "Listed, but not available: NVIDIA answered “not found”" });
+  else reasons.push(rateReason("Uptime", model.stats.uptime, t.minHeartbeats, t.uptime));
   if (needs.has("tools")) reasons.push(rateReason("Tool-call success", model.stats.tools, t.minToolTasks, t.tools));
   if (needs.has("multiStep")) reasons.push(rateReason("Multi-step success", model.stats.multiStep, t.minMultiStep, t.multiStep));
 
@@ -142,7 +142,7 @@ function sortValues(model: ModelView, sort: Sort): Array<number | null> {
   const s = model.stats;
   switch (sort) {
     case "intelligence": return [model.intelligence?.value ?? null];
-    case "reliability": return [s.uptime7d.rate, s.multiStep.rate, s.tools.rate];
+    case "reliability": return [s.uptime.rate, s.multiStep.rate, s.tools.rate];
     case "speed": return [s.ttftMs === null ? null : -s.ttftMs, s.tokensPerSecond];
     case "context": return [model.context.value];
     case "popularity": return [model.monthlyCalls];
@@ -163,6 +163,19 @@ export function compareModels(a: ModelView, b: ModelView, sort: Sort): number {
     }
   }
   return a.id.localeCompare(b.id);
+}
+
+/** For the page when no purpose is chosen: only the uptime is judged. */
+export const ANY_PURPOSE: Omit<Preset, "kind"> = {
+  id: "any", title: "Any purpose", description: "Every model, judged by its uptime only.", needs: [], minContext: 0, sort: "intelligence"
+};
+
+/** Every offered model with its verdict for one purpose, best first. The page filters this list. */
+export function judgeAll(models: ModelView[], purpose: Omit<Preset, "kind">, thresholds: Thresholds): Finding[] {
+  return models
+    .filter((m) => m.listed)
+    .map((m) => evaluate(m, { ...purpose, kind: m.kind }, thresholds))
+    .sort((a, b) => RANK[a.verdict] - RANK[b.verdict] || compareModels(a.model, b.model, purpose.sort));
 }
 
 const RANK: Record<Verdict, number> = { recommended: 0, usable: 1, "not-enough-data": 2, avoid: 3, "does-not-fit": 4 };

@@ -7,9 +7,70 @@ export interface Snippet {
   code: string;
 }
 
+/** NVIDIA's own example, when it is a request body we can send as it is. */
+function exampleBody(model: ModelView): string | null {
+  const raw = model.endpoint?.example;
+  if (!raw) return null;
+  try {
+    const value = JSON.parse(raw);
+    return value && typeof value === "object" ? JSON.stringify(value, null, 2) : null;
+  } catch {
+    return null;
+  }
+}
+
+const indent = (text: string, spaces: number): string => text.split("\n").join(`\n${" ".repeat(spaces)}`);
+
+/** For a model with its own address: NVIDIA's documented route and example request. */
+function ownAddress(model: ModelView): Snippet[] {
+  const { url, method } = model.endpoint!;
+  const body = exampleBody(model);
+  const note = body ? "" : `# Fill in the request: ${model.cardUrl}\n`;
+  const json = body ?? "{}";
+  if (method !== "POST") {
+    return [{ id: "curl", title: "cURL", code: `curl ${url} \\\n  -H "Authorization: Bearer $NVIDIA_API_KEY"` }];
+  }
+  return [
+    {
+      id: "curl", title: "cURL",
+      code: `${note}curl ${url} \\
+  -H "Authorization: Bearer $NVIDIA_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '${json}'`
+    },
+    {
+      id: "python", title: "Python",
+      code: `${note}import os, requests
+
+response = requests.post(
+    "${url}",
+    headers={"Authorization": f"Bearer {os.environ['NVIDIA_API_KEY']}"},
+    json=${indent(json, 4)},
+    timeout=300,
+)
+response.raise_for_status()
+print(response.json())`
+    },
+    {
+      id: "javascript", title: "JavaScript",
+      code: `${note.replace("#", "//")}const response = await fetch("${url}", {
+  method: "POST",
+  headers: {
+    Authorization: \`Bearer \${process.env.NVIDIA_API_KEY}\`,
+    "Content-Type": "application/json",
+  },
+  body: JSON.stringify(${indent(json, 2)}),
+});
+console.log(await response.json());`
+    }
+  ];
+}
+
 export function snippets(model: ModelView, base = "https://integrate.api.nvidia.com/v1"): Snippet[] {
   const { id } = model;
-  if (model.kind === "embedding") {
+  if (model.callStyle === "none") return [];
+  if (model.callStyle === "address") return ownAddress(model);
+  if (model.callStyle === "embed") {
     return [
       {
         id: "curl", title: "cURL",
@@ -37,7 +98,6 @@ console.log(result.data[0].embedding.length);`
       }
     ];
   }
-  if (model.kind !== "chat") return [];
   return [
     {
       id: "curl", title: "cURL",

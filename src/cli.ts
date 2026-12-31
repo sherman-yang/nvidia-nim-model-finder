@@ -6,8 +6,7 @@ import { loadConfig } from "./config.ts";
 import { Store } from "./db.ts";
 import type { Change } from "./db.ts";
 import { Limiter } from "./limiter.ts";
-import { Monitor, SUITES } from "./monitor.ts";
-import type { Suite } from "./monitor.ts";
+import { BY_NAME, Monitor, suitesFor } from "./monitor.ts";
 import { NimClient } from "./nim.ts";
 import { compareModels, find, loadRules, percent, SORTS, tokens } from "./rules.ts";
 import type { FindOptions, Sort } from "./rules.ts";
@@ -18,7 +17,7 @@ import type { Capability, ModelView, Rate } from "./view.ts";
 
 const HELP = `NIM Model Finder: find a good model on NVIDIA NIM (build.nvidia.com)
 
-  serve                      Start the page and the regular tests (http://localhost:4920)
+  serve                      Start the page (http://localhost:4920)
   refresh                    Read the model list, cards and scores again
   find [preset]              Recommend a model; without a preset, list the presets
   list                       All models that are offered now
@@ -35,8 +34,7 @@ Options
   --min-context <tokens>     For find: 200000 or 200k
   --vision                   For find: must read images
   --free                     For find: must be labelled as a free endpoint
-  --suite <name>             For test: ${SUITES.join(", ")} or all (default)
-  --no-monitor               For serve: no regular tests
+  --suite <name>             For test: ${BY_NAME.join(", ")} or all (default)
 
 Tests need NVIDIA_API_KEY in the environment.`;
 
@@ -49,7 +47,7 @@ function parse() {
       options: {
         json: { type: "boolean" }, sort: { type: "string" }, kind: { type: "string" }, "min-context": { type: "string" },
         vision: { type: "boolean" }, free: { type: "boolean" }, suite: { type: "string" }, agents: { type: "boolean" },
-        "no-monitor": { type: "boolean" }, help: { type: "boolean", short: "h" }
+        help: { type: "boolean", short: "h" }
       }
     });
   } catch (error) {
@@ -78,8 +76,8 @@ function showCapability(c: Capability): string {
 
 function modelColumns(models: ModelView[]): string[][] {
   return [
-    ["MODEL", "SCORE", "UPTIME 7D", "TOOL CALLS", "MULTI-STEP", "FIRST TOKEN", "CONTEXT"],
-    ...models.map((m) => [m.id, showScore(m), showRate(m.stats.uptime7d), showRate(m.stats.tools), showRate(m.stats.multiStep), showMs(m.stats.ttftMs), showContext(m)])
+    ["MODEL", "SCORE", "UPTIME", "TOOL CALLS", "MULTI-STEP", "FIRST TOKEN", "CONTEXT"],
+    ...models.map((m) => [m.id, showScore(m), showRate(m.stats.uptime), showRate(m.stats.tools), showRate(m.stats.multiStep), showMs(m.stats.ttftMs), showContext(m)])
   ];
 }
 
@@ -91,9 +89,8 @@ function sheet(models: ModelView[]): string {
     row("Free endpoint label", (m) => (m.freeEndpoint === null ? NONE : m.freeEndpoint ? "yes" : "no")),
     row("Intelligence (ECI)", showScore),
     ...(models.some((m) => m.artificialAnalysis) ? [row("Artificial Analysis", (m) => String(m.artificialAnalysis?.value ?? "no score"))] : []),
-    row("Uptime 24 hours", (m) => showRate(m.stats.uptime24h)),
-    row("Uptime 7 days", (m) => showRate(m.stats.uptime7d)),
-    row("Uptime 30 days", (m) => showRate(m.stats.uptime30d)),
+    row("Uptime", (m) => showRate(m.stats.uptime)),
+    row("Uptime, last 24 hours", (m) => showRate(m.stats.uptime24h)),
     row("Tool-call success", (m) => showRate(m.stats.tools)),
     row("Multi-step success", (m) => showRate(m.stats.multiStep)),
     row("First token, typical", (m) => showMs(m.stats.ttftMs)),
@@ -156,7 +153,7 @@ async function main(): Promise<void> {
 
   switch (command) {
     case "serve": {
-      const server = createServer({ store, monitor, config, rules });
+      const server = createServer({ store, monitor, client, config, rules });
       await new Promise<void>((resolve, reject) => {
         server.once("error", (error: NodeJS.ErrnoException) =>
           reject(error.code === "EADDRINUSE" ? new UsageError(`port ${config.port} is in use. Stop the other program or set PORT.`) : error));
@@ -166,11 +163,10 @@ async function main(): Promise<void> {
       const port = typeof address === "object" && address ? address.port : config.port;
       console.log(`NIM Model Finder: http://${config.host === "127.0.0.1" ? "localhost" : config.host}:${port}`);
       if (!config.apiKey) console.log("NVIDIA_API_KEY is not set, so only published data is shown and nothing is tested.");
-      else if (!opt["no-monitor"]) console.log(`Testing agent models every ${config.heartbeatMinutes} minutes, at most ${config.rpm} requests per minute.`);
-      if (opt["no-monitor"]) void views();
-      else monitor.start();
+      else console.log("Nothing is tested until you press Test, or pick models and start automatic tests on the page.");
+      monitor.open();
       const stop = () => {
-        monitor.stop();
+        monitor.close();
         server.close();
         server.closeAllConnections();
         store.close();
@@ -239,11 +235,11 @@ async function main(): Promise<void> {
       const models = opt.agents ? all.filter((m) => m.listed && m.agentCandidate) : rest.map((name) => pick(all, name));
       if (models.length === 0) throw new UsageError("name a model or use --agents");
       const suite = opt.suite ?? "all";
-      if (suite !== "all" && !SUITES.includes(suite as Suite)) throw new UsageError(`--suite must be one of ${SUITES.join(", ")}, all`);
+      if (suite !== "all" && !(BY_NAME as readonly string[]).includes(suite)) throw new UsageError(`--suite must be one of ${BY_NAME.join(", ")}, all`);
       for (const m of models) {
-        const possible: readonly Suite[] = m.kind === "chat" ? SUITES : m.kind === "embedding" ? ["heartbeat"] : [];
+        const possible = suitesFor(m);
         const wanted = suite === "all" ? possible : possible.filter((s) => s === suite);
-        if (wanted.length === 0) throw new UsageError(`${m.id} is a ${m.kind} model: this test does not apply`);
+        if (wanted.length === 0) throw new UsageError(`${m.id} is a ${m.kind} model and ${m.callStyle === "none" ? "has no web address" : `is called at ${m.endpoint?.url ?? "its own address"}`}: this test does not apply`);
         for (const s of wanted) monitor.add(m.id, s, true);
       }
       await monitor.whenIdle();

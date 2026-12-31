@@ -27,7 +27,7 @@ function model(id: string, x: Setup = {}): ModelView {
   const measurement = (field: string, value: unknown): Measurement => ({ modelId: id, field, value, detail: "", measuredAt: at(0) });
   const fact = (field: string, value: unknown, source: Fact["source"]): Fact => ({ modelId: id, source, field, value, fetchedAt: at(0) });
   return buildView(
-    { id, publisher, name, kind: "chat", listed: true, firstSeen: at(0), lastSeen: at(0) },
+    { id, publisher, name, kind: "chat", access: "api", listed: true, firstSeen: at(0), lastSeen: at(0) },
     [...(x.score ? [fact("intelligence", x.score, "epoch")] : []), ...(x.claimed ? [fact("context", x.claimed, "models.dev")] : [])],
     [measurement("tools", x.tools ?? true), ...(x.claimed ? [] : [measurement("context", x.context ?? 262_144)])],
     probes, NOW
@@ -48,7 +48,7 @@ test("the weakest rule decides", () => {
 
 test("a listed model that is not found is ruled out at once", () => {
   const m = model("a/m", { beats: [0, 0] });
-  m.stats.lastHeartbeat = { at: "", outcome: "unavailable", detail: "" };
+  m.stats.now = { at: "", outcome: "unavailable", ttftMs: null, tool: null, detail: "" };
   assert.equal(evaluate(m, preset("coding-agent"), thresholds).verdict, "avoid");
 });
 

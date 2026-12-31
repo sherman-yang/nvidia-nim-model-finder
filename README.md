@@ -4,20 +4,23 @@
 
 [中文](README.zh-CN.md)
 
-Find a good model on NVIDIA NIM (build.nvidia.com). Say what you are building, and NIM Model Finder recommends a hosted model and two backups, with the evidence: intelligence score, measured uptime, tool-calling success, speed and the context window that is really deployed.
+Find a good model on NVIDIA NIM (build.nvidia.com). Every model in NVIDIA's catalogue is here, not only the ones on the shared API. Filter and sort them by intelligence score, measured uptime, tool-calling success, speed and the context window that is really deployed, and test any of them with one click.
 
-**What makes it different:** it tests the hosted models itself, again and again, with your own key. Claimed and measured values are shown side by side, an untested model is called untested, and a missing score stays missing. Nothing is estimated.
+**What makes it different:** it tests the hosted models itself, with your own key, when you want it. Claimed and measured values are shown side by side, an untested model is called untested, and a missing score stays missing. Nothing is estimated.
 
 It runs on your computer. It is made for people who choose models for AI agents, and for AI agents that choose models themselves.
 
 ## Features
 
-- **Finder.** Presets for coding agents, tool-calling agents, long documents, images, data extraction, fast chat and embeddings.
+- **Filters.** Presets for coding agents, tool-calling agents, long documents, images, data extraction, fast chat and embeddings, and filters for everything the app knows. They can be combined, and the page address keeps them.
+- **The whole catalogue.** Every model NVIDIA publishes, read from its own pages: the ones on the shared API, the ones with an address of their own, and the ones you can only download. Each one says which it is.
+- **Test now.** Every row has a Test button, and one button tests all models that the filters show. A model with its own address is checked at that address, without being run.
+- **Automatic tests, if you want them.** You pick the models and the intervals, and you start and stop them. They are off after every start.
 - **Clear verdicts.** Recommended, Usable with limits, Avoid or Not enough data, always with the reasons. There is no mystery total score.
-- **Reliability for agents.** Uptime over 24 hours, 7 days and 30 days, correct tool calls, finished multi-step tasks, and what went wrong.
-- **Sorted your way.** By intelligence, reliability, speed, context window or popularity.
+- **Reliability for agents.** Uptime, correct tool calls, finished multi-step tasks, and what went wrong.
+- **Sorted your way.** Click any column. Models without a value always come last.
 - **Real limits.** Finds the deployed context window, which can be smaller than the model card says.
-- **History.** Notes when a model appears, disappears or silently changes.
+- **Always current.** Notes when a model appears, disappears or silently changes. Old results and removed models are deleted by themselves.
 - **Page and command line.** Both use the same data and rules, and every command that shows data can print JSON.
 
 ## Install
@@ -33,7 +36,9 @@ npm start
 
 Open `http://localhost:4920`. Without a key you see the published data, but nothing is tested. You can create a key at [build.nvidia.com](https://build.nvidia.com).
 
-The first verdicts need time: with the standard settings, 20 availability checks take about 10 hours. Keep the app running, because it can only measure while it runs.
+Nothing is tested until you ask for it. Press **Test** in a row, or **Test these** for all models that the filters show. The answer appears in the column "Right now".
+
+For uptime and a verdict, tick **Auto** for the models you care about and press **Start**. A verdict needs 20 availability checks, which take about 10 hours at one check every 30 minutes. The app can only measure while it runs.
 
 ## Command line
 
@@ -49,7 +54,7 @@ npm run nim -- changes
 
 | Command | What it does |
 |---|---|
-| `serve` | Starts the page and the regular tests, the same as `npm start` |
+| `serve` | Starts the page, the same as `npm start` |
 | `refresh` | Reads the model list, cards and scores again |
 | `find` | Recommends a model for a preset, or lists the presets |
 | `list` | Shows all models that are offered now |
@@ -78,11 +83,19 @@ It changes, because models come and go and the hosted endpoints have good and ba
 
 ### Why does a model show "Not enough data"?
 
-It has not been tested often enough. A verdict needs 20 availability checks, and for agents also 13 tool tasks and 3 multi-step tasks. A perfect result from two tests would say very little.
+It has not been tested often enough. A verdict needs 20 automatic availability checks, and for agents also 13 tool tasks and 3 multi-step tasks. Until then the page shows an early result: the best model that fits your filters and answered its latest check. A perfect result from two tests would say very little.
+
+### Does the Test button change the uptime?
+
+No. People press it when something looks wrong, so twenty clicks during one outage would ruin a good model's rate. Its result appears under "Right now" and counts only for the speed.
+
+### How long are results kept?
+
+As long as you choose on the page: 1, 3, 7, 14 or 30 days, 7 at first. Every figure uses only this period, and older results are deleted. A model that leaves NVIDIA's list disappears from the page at once, and its data is deleted a day later.
 
 ### Why is a listed model marked "Avoid" right away?
 
-NVIDIA's list also names models that cannot be called. On 2026-12-31 a request to `gemma-3-12b-it`, for example, was answered with "not found" for the account. Such a model is no use, whatever its card says.
+NVIDIA's list also names models that cannot be called. On 2026-12-31 a request to `gemma-3-12b-it`, for example, was answered with "not found" for the account. Such a model is no use, whatever its card says, so the page hides it and says how many are hidden.
 
 ### Where does the intelligence score come from?
 
@@ -94,7 +107,7 @@ A hosted model can be deployed with a smaller window than the model supports. Pu
 
 ### How many requests do the tests use?
 
-With the 13 agent models and 12 other models of 2026-12-31, about 960 a day, plus a weekly check of capabilities. All requests share one limit of at most 39 per minute. [METHODOLOGY.md](METHODOLOGY.md) has the calculation.
+None, until you start them. The Test button takes one request, or two for a model with tool calling. For automatic tests the page shows the number per day before you start: five agent models with the standard intervals take about 360. All requests share one limit of at most 39 per minute. [METHODOLOGY.md](METHODOLOGY.md) has the calculation.
 
 ### Are models on build.nvidia.com free for production?
 
@@ -106,21 +119,19 @@ Your NVIDIA key goes only to NVIDIA. It is read from the environment and never s
 
 ## Settings
 
-All settings are environment variables, and all but the key have a default.
+Models, intervals and the time to keep results are chosen on the page. Everything else is an environment variable, and all but the keys have a default.
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `NVIDIA_API_KEY` | none | Your key; needed for tests |
 | `ARTIFICIAL_ANALYSIS_API_KEY` | none | Optional second intelligence score, shown only on your computer |
 | `PORT` | `4920` | Port of the page |
-| `HOST` | `127.0.0.1` | Address the page listens on |
+| `HOST` | `127.0.0.1` | Address the page listens on: `127.0.0.1` or `localhost`, so only this computer can open it |
 | `NIM_DATA_DIR` | `data` | Folder of the history |
 | `NIM_RPM` | `39` | Requests per minute, 39 at most |
-| `HEARTBEAT_MINUTES` | `30` | Time between availability checks of an agent model |
-| `AGENT_TEST_HOURS` | `24` | Time between tool-calling tests |
-| `CAPABILITY_TEST_DAYS` | `7` | Time between capability and context tests |
 | `REFRESH_HOURS` | `12` | Time between readings of the sources |
 | `IDLE_TIMEOUT_MS` | `60000` | A request fails after this long without data |
+| `SLOW_TIMEOUT_MS` | `180000` | A test you started waits this long, because some models really are slow |
 | `HARD_TIMEOUT_MS` | `300000` | Longest time for one request |
 | `MAX_429_RETRIES` | `2` | Repeats after "too many requests" |
 | `BACKOFF_429_MS` | `10000` | First pause after "too many requests"; it doubles |
@@ -129,10 +140,10 @@ The rules of the verdicts are in [rules/presets.json](rules/presets.json). Chang
 
 ## What does not work
 
-- Models for reranking, safety, translation, pictures, speech and science are listed, but not tested.
-- Models are found by the model list of the hosted API. What build.nvidia.com offers only as a download is missing.
+- Only models called with messages or with a text to embed are measured. A model with its own address is only checked for being there, because each one has its own format.
+- A model you can only download is listed with what NVIDIA says about it, and nothing more.
 - Speed and uptime are measured from your computer. They can be different elsewhere.
-- If the computer sleeps, the history has a gap.
+- If the computer sleeps or the app is closed, the history has a gap.
 
 ## Documentation
 

@@ -42,10 +42,40 @@ function files(models: Array<Record<string, unknown>>) {
   } as Record<string, unknown>;
 }
 
+/** NVIDIA's catalogue as it publishes it for machines: an index, a model page, an API reference. */
+const SITE = {
+  "/models.md": Buffer.from("- [Proteina](/org/rfd4-proteina.md) — Designs protein backbones\n- [Proteina](/org/rfd4-proteina.md) — listed twice, as NVIDIA does\n"),
+  "/org/rfd4-proteina.md": Buffer.from(`---
+title: "Proteina"
+publisher: "nvidia"
+updated: "2026-10-24T00:00:00Z"
+description: "Designs protein backbones"
+canonical: "https://build.nvidia.com/nvidia/rfd4-proteina"
+---
+
+**Context Length:** 32,768 tokens
+`),
+  "/org/rfd4-proteina/apireference.md": Buffer.from(`- POST \`https://health.api.nvidia.com/v1/biology/proteina/generate\`
+
+### Request body
+
+\`\`\`json
+{"schema": {"$ref": "#/components/schemas/Request"}}
+\`\`\`
+
+Example:
+
+\`\`\`json
+{"length": 100}
+\`\`\`
+`)
+};
+
 async function setup(content: Record<string, unknown>, env: Record<string, string> = {}) {
-  const fake = await fakeNim({}, content);
+  // The test changes `content` later, so the fake must hold that same object.
+  const fake = await fakeNim({}, Object.assign(content, SITE));
   const config = loadConfig({
-    NIM_API_BASE: `${fake.base}/v1`, NGC_BASE: `${fake.base}/ngc`, NGC_ORG: "org", MODELS_DEV_URL: `${fake.base}/models-dev`,
+    NIM_API_BASE: `${fake.base}/v1`, NIM_SITE_BASE: fake.base, NGC_BASE: `${fake.base}/ngc`, NGC_ORG: "org", MODELS_DEV_URL: `${fake.base}/models-dev`,
     EPOCH_URL: `${fake.base}/scores`, ARTIFICIAL_ANALYSIS_BASE: `${fake.base}/aa`, ...env
   });
   return { fake, config, store: new Store(":memory:") };
@@ -59,8 +89,11 @@ test("joins all sources and keeps every claim with its source", async () => {
   const results = await refresh(store, config);
   await fake.close();
   assert.ok(results.every((r) => r.ok), JSON.stringify(results));
-  const [ultra, other, glm] = allViews(store);
+  const views = allViews(store);
+  const view = (id: string) => views.find((m) => m.id === id)!;
+  const [ultra, other, glm] = [view(ULTRA.id), view("x/same-name"), view(GLM.id)];
   assert.equal(glm.id, GLM.id);
+  assert.equal(glm.callStyle, "chat", "a model on the shared list is called with messages");
   assert.deepEqual(glm.context, {
     value: 1_000_000, basis: "claimed", measuredAt: null, detail: "",
     claims: [{ source: "models.dev", value: 1_000_000 }, { source: "nvidia-card", value: 1_048_576 }]
@@ -73,6 +106,13 @@ test("joins all sources and keeps every claim with its source", async () => {
   assert.equal(glm.agentCandidate, true);
   assert.equal(ultra.intelligence?.scoredName, "Nemotron 3 Ultra");
   assert.equal(other.freeEndpoint, null, "a card of another publisher is not used");
+  const site = view("nvidia/rfd4-proteina");
+  assert.equal(site.title, "Proteina", "a model that is only in the catalogue is listed too");
+  assert.equal(site.access, "endpoint");
+  assert.equal(site.callStyle, "address", "it is checked at its own address, not with messages");
+  assert.deepEqual(site.endpoint, { url: "https://health.api.nvidia.com/v1/biology/proteina/generate", method: "POST", example: '{\n  "length": 100\n}' });
+  assert.equal(site.kind, "biology");
+  assert.equal(site.context.value, 32_768);
   assert.deepEqual(store.changes(), [], "the first reading is the starting point");
   assert.equal(fake.requests.filter((r) => r.path === "/aa/language/models/free")[0].headers["x-api-key"], "aa");
   store.close();
@@ -97,12 +137,25 @@ test("notes what came, went and changed, and survives a failing source", async (
 
   content["/v1/models"] = { data: [] };
   assert.equal((await refresh(store, config))[0].ok, false, "an empty list is a failure");
-  assert.equal(allViews(store).filter((m) => m.listed).length, 2);
+  assert.equal(allViews(store).filter((m) => m.listed).length, 3, "the catalogue still holds its own model");
   content["/v1/models"] = { data: [GLM, ULTRA, { id: "new/model-1" }] };
   await refresh(store, config);
   assert.equal(store.changes()[0].type, "returned");
   await fake.close();
   store.close();
+});
+
+test("skips names that could smuggle a command into the examples", async () => {
+  const bad = ["x/a'; echo INJECTED; echo '", 'x/b"', "x/$(id)", "x/`id`", "x/a b", "x/a\nb", "x/a\n", "x/a\\", ""].map((id) => ({ id }));
+  const good = await setup(files([...bad, GLM]));
+  assert.ok((await refresh(good.store, good.config)).every((r) => r.ok));
+  await good.fake.close();
+  assert.deepEqual(good.store.models().map((m) => m.id).filter((id) => id !== "nvidia/rfd4-proteina"), [GLM.id]);
+
+  const onlyBad = await setup(files(bad));
+  assert.equal((await refresh(onlyBad.store, onlyBad.config)).find((r) => r.source === "nvidia-list")?.ok, false);
+  await onlyBad.fake.close();
+  assert.deepEqual(onlyBad.store.models().map((m) => m.id), ["nvidia/rfd4-proteina"], "no unsafe name is kept");
 });
 
 test("matches names only when they are unambiguous", () => {
@@ -144,5 +197,8 @@ test("reads ZIP and CSV, and says what is wrong with them", () => {
 test("refuses settings that make no sense", () => {
   assert.throws(() => loadConfig({ NIM_RPM: "60" }), /NIM_RPM must be a number from 1 to 39/);
   assert.throws(() => loadConfig({ PORT: "abc" }), /PORT/);
+  for (const host of ["0.0.0.0", "::", "192.168.1.20", "example.com"]) assert.throws(() => loadConfig({ HOST: host }), /HOST must be 127\.0\.0\.1 or localhost/, host);
+  assert.equal(loadConfig({}).host, "127.0.0.1");
+  assert.equal(loadConfig({ HOST: "localhost" }).host, "localhost");
   assert.equal(loadConfig({}).rpm, 39);
 });

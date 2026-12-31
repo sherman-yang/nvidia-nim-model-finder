@@ -51,19 +51,33 @@ export function matchByName<T>(ids: string[], entries: T[], nameOf: (entry: T) =
   return result;
 }
 
+/**
+ * What a model is for. NVIDIA's own labels decide where they are clear; otherwise the name does.
+ * The order matters: the first match wins, so the narrow kinds come before the wide ones.
+ */
 const KINDS: Array<[Kind, RegExp]> = [
-  ["rerank", /rerank/],
-  ["embedding", /embed|nvclip|bge-|retriever/],
-  ["safety", /guard|content-safety|jailbreak|topic-control/],
-  ["translation", /translate|-nmt/],
-  ["decision", /decision|decider/],
-  ["extraction", /pii|gliner|-parse|ocr/],
-  ["detection", /detector/],
-  ["code-completion", /starcoder/]
+  ["rerank", /\brerank|reranking\b/],
+  ["embedding", /\bembed|embedding|nvclip|bge-|text-to-embedding\b/],
+  ["safety", /\bguard|content safety|jailbreak|topic-control|prompt injection|safety and moderation\b/],
+  ["extraction", /\bpii|gliner|-parse|\bocr\b|table extraction|document parsing|entity extraction|optical character\b/],
+  ["detection", /\bdetector|object detection|chart detection|table detection|forensics\b/],
+  ["translation", /\btranslat|machine translation|-nmt\b/],
+  ["decision", /\bdecision|decider|routing|scoring|classification\b/],
+  ["code-completion", /\bstarcoder\b/],
+  ["speech", /\basr\b|\btts\b|speech|transcri|voice|parakeet|conformer|riva|audio|lipsync|magpie|whisper|chatterbox|denois|dubbing/],
+  ["biology", /\bbiology|protein|drug discovery|\bdna\b|\brna\b|molecule|docking|folding|bionemo|chemistry|genom/],
+  ["video", /\bvideo|body pose|skeleton|eyecontact|relighting|animate|broadcast|speaker detection|world\b/],
+  ["image", /\bimage|text-to-3d|image-to-3d|diffusion|flux|trellis|hdri|lighting\b/],
+  ["science", /\bweather|climate|quantum|calibration|route optimization|cuopt|tabular|relational|earth-2\b/]
 ];
 
-/** The hosted list has no usable type field for most models, so the name decides. */
-export function kindOf(id: string): Kind {
-  const name = id.toLowerCase();
-  return KINDS.find(([, pattern]) => pattern.test(name))?.[0] ?? "chat";
+/**
+ * The hosted list has no usable type field, so the name and NVIDIA's labels decide.
+ * A model that is called with messages is a chat model, whatever its labels say.
+ */
+export function kindOf(id: string, hints: string[] = [], chatApi = false): Kind {
+  const text = [splitId(id).name, ...hints].join(" ").toLowerCase();
+  const found = KINDS.find(([, pattern]) => pattern.test(text))?.[0];
+  if (chatApi && (found === undefined || found === "image" || found === "video" || found === "science")) return "chat";
+  return found ?? "chat";
 }

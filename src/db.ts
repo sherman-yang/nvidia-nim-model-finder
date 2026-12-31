@@ -5,14 +5,19 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Pace } from "./limiter.ts";
 
-export type Kind = "chat" | "embedding" | "rerank" | "safety" | "translation" | "decision" | "extraction" | "detection" | "code-completion";
-export type Source = "nvidia-list" | "nvidia-card" | "models.dev" | "epoch" | "artificial-analysis";
+export type Kind =
+  | "chat" | "embedding" | "rerank" | "safety" | "translation" | "decision" | "extraction" | "detection"
+  | "code-completion" | "image" | "video" | "speech" | "biology" | "science";
+/** How a model can be called: through the shared API, at its own address, or not over the web at all. */
+export type Access = "api" | "endpoint" | "none" | "unknown";
+export type Source = "nvidia-list" | "nvidia-site" | "nvidia-card" | "nvidia-status" | "models.dev" | "epoch" | "artificial-analysis";
 
 export interface ModelRecord {
   id: string;
   publisher: string;
   name: string;
   kind: Kind;
+  access: Access;
   listed: boolean;
   firstSeen: string;
   lastSeen: string;
@@ -36,7 +41,8 @@ export interface Measurement {
 
 export interface Probe {
   modelId: string;
-  suite: "heartbeat" | "agent" | "capability" | "context";
+  /** "heartbeat" is the automatic availability check. "quick" was started by a person and never counts as uptime. */
+  suite: "heartbeat" | "quick" | "agent" | "capability" | "context" | "address";
   task: string;
   at: string;
   outcome: string;
@@ -68,7 +74,8 @@ export interface SourceRun {
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS models (
   id TEXT PRIMARY KEY, publisher TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL,
-  listed INTEGER NOT NULL, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL
+  access TEXT NOT NULL DEFAULT 'unknown',
+  listed INTEGER NOT NULL, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, gone_at TEXT
 ) STRICT;
 CREATE TABLE IF NOT EXISTS facts (
   model_id TEXT NOT NULL, source TEXT NOT NULL, field TEXT NOT NULL, value TEXT NOT NULL, fetched_at TEXT NOT NULL,
@@ -93,11 +100,13 @@ CREATE TABLE IF NOT EXISTS source_runs (
   source TEXT PRIMARY KEY, at TEXT NOT NULL, ok INTEGER NOT NULL, count INTEGER NOT NULL, detail TEXT NOT NULL,
   last_ok_at TEXT
 ) STRICT;
+CREATE TABLE IF NOT EXISTS runs (model_id TEXT NOT NULL, suite TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (model_id, suite)) STRICT;
+CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS pace (one INTEGER PRIMARY KEY CHECK (one = 1), next_at INTEGER NOT NULL, paused_until INTEGER NOT NULL) STRICT;
 INSERT OR IGNORE INTO pace VALUES (1, 0, 0);
 `;
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 3;
 type Row = Record<string, any>;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -112,6 +121,8 @@ export class Store implements Pace {
     if (version > SCHEMA_VERSION) {
       throw new Error(`${file} was written by a newer version of this app (data format ${version}).`);
     }
+    if (version === 1) this.#db.exec("ALTER TABLE models ADD COLUMN gone_at TEXT");
+    if (version > 0 && version < 3) this.#db.exec("ALTER TABLE models ADD COLUMN access TEXT NOT NULL DEFAULT 'unknown'");
     this.#db.exec(SCHEMA);
     this.#db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   }
@@ -134,7 +145,7 @@ export class Store implements Pace {
 
   models(): ModelRecord[] {
     return (this.#db.prepare("SELECT * FROM models ORDER BY id").all() as Row[]).map((r) => ({
-      id: r.id, publisher: r.publisher, name: r.name, kind: r.kind, listed: r.listed === 1,
+      id: r.id, publisher: r.publisher, name: r.name, kind: r.kind, access: r.access, listed: r.listed === 1,
       firstSeen: r.first_seen, lastSeen: r.last_seen
     }));
   }
@@ -147,9 +158,9 @@ export class Store implements Pace {
     this.transaction(() => {
       const known = new Map(this.models().map((m) => [m.id, m]));
       const first = known.size === 0;
-      const insert = this.#db.prepare("INSERT INTO models VALUES (?, ?, ?, 'chat', 1, ?, ?)");
-      const seen = this.#db.prepare("UPDATE models SET listed = 1, last_seen = ? WHERE id = ?");
-      const gone = this.#db.prepare("UPDATE models SET listed = 0 WHERE id = ?");
+      const insert = this.#db.prepare("INSERT INTO models (id, publisher, name, kind, access, listed, first_seen, last_seen) VALUES (?, ?, ?, 'chat', 'unknown', 1, ?, ?)");
+      const seen = this.#db.prepare("UPDATE models SET listed = 1, last_seen = ?, gone_at = NULL WHERE id = ?");
+      const gone = this.#db.prepare("UPDATE models SET listed = 0, gone_at = ? WHERE id = ?");
       const now = new Set<string>();
       for (const m of list) {
         if (now.has(m.id)) continue;
@@ -165,14 +176,15 @@ export class Store implements Pace {
       }
       for (const old of known.values()) {
         if (!old.listed || now.has(old.id)) continue;
-        gone.run(old.id);
+        gone.run(at, old.id);
         this.#change({ at, modelId: old.id, type: "removed", field: "", source: "nvidia-list", oldValue: null, newValue: null });
       }
     });
   }
 
-  setKind(id: string, kind: Kind): void {
-    this.#db.prepare("UPDATE models SET kind = ? WHERE id = ?").run(kind, id);
+  /** What the model is and how it can be called. Both are read from NVIDIA's catalogue. */
+  setShape(id: string, kind: Kind, access: Access): void {
+    this.#db.prepare("UPDATE models SET kind = ?, access = ? WHERE id = ?").run(kind, access, id);
   }
 
   facts(modelId?: string): Fact[] {
@@ -277,9 +289,67 @@ export class Store implements Pace {
     }));
   }
 
-  lastProbeAt(modelId: string, suite: Probe["suite"]): string | null {
-    const row = this.#db.prepare("SELECT MAX(at) AS at FROM probes WHERE model_id = ? AND suite = ?").get(modelId, suite) as Row;
-    return row.at ?? null;
+  /** Kept apart from the results, so that deleting old results does not make a test due again. */
+  noteRun(modelId: string, suite: Probe["suite"], at: string): void {
+    this.#db.prepare("INSERT OR REPLACE INTO runs VALUES (?, ?, ?)").run(modelId, suite, at);
+  }
+
+  lastRunAt(modelId: string, suite: Probe["suite"]): string | null {
+    const row = this.#db.prepare("SELECT at FROM runs WHERE model_id = ? AND suite = ?").get(modelId, suite) as Row | undefined;
+    return row?.at ?? null;
+  }
+
+  /** Newest first. */
+  latestProbes(limit: number): Array<{ at: string; outcome: string }> {
+    return this.#db.prepare("SELECT at, outcome FROM probes ORDER BY at DESC, id DESC LIMIT ?").all(limit) as Array<{ at: string; outcome: string }>;
+  }
+
+  setting(name: string): unknown {
+    const row = this.#db.prepare("SELECT value FROM settings WHERE name = ?").get(name) as Row | undefined;
+    return row ? JSON.parse(row.value) : null;
+  }
+
+  saveSetting(name: string, value: unknown): void {
+    this.#db.prepare("INSERT OR REPLACE INTO settings VALUES (?, ?)").run(name, JSON.stringify(value));
+  }
+
+  /** How many results and measured values are older than this. */
+  countBefore(cutoff: string): number {
+    return Number((this.#db.prepare("SELECT (SELECT COUNT(*) FROM probes WHERE at < ?) + (SELECT COUNT(*) FROM measurements WHERE measured_at < ?) AS n").get(cutoff, cutoff) as Row).n);
+  }
+
+  /**
+   * Deletes results, measured values and change notes from before `cutoff`, and everything about models
+   * that left the list before `goneBefore`. The note that a model was removed stays until it is old itself.
+   */
+  cleanUp(cutoff: string, goneBefore: string): { results: number; models: string[] } {
+    return this.transaction(() => {
+      let results = 0;
+      for (const [table, column] of [["probes", "at"], ["measurements", "measured_at"]]) {
+        results += Number(this.#db.prepare(`DELETE FROM ${table} WHERE ${column} < ?`).run(cutoff).changes);
+      }
+      this.#db.prepare("DELETE FROM changes WHERE at < ?").run(cutoff);
+      const gone = (this.#db.prepare("SELECT id FROM models WHERE listed = 0 AND gone_at < ?").all(goneBefore) as Row[]).map((r) => r.id as string);
+      for (const id of gone) {
+        for (const table of ["probes", "measurements", "facts", "runs"]) this.#db.prepare(`DELETE FROM ${table} WHERE model_id = ?`).run(id);
+        this.#db.prepare("DELETE FROM models WHERE id = ?").run(id);
+      }
+      return { results, models: gone };
+    });
+  }
+
+  /** Deletes what was tested, for one model or for all. Published data stays. */
+  clearResults(modelId?: string): number {
+    return this.transaction(() => {
+      let deleted = 0;
+      for (const table of ["probes", "measurements", "runs"]) {
+        const done = modelId
+          ? this.#db.prepare(`DELETE FROM ${table} WHERE model_id = ?`).run(modelId)
+          : this.#db.prepare(`DELETE FROM ${table}`).run();
+        if (table !== "runs") deleted += Number(done.changes);
+      }
+      return deleted;
+    });
   }
 
   changes(limit = 200): Change[] {

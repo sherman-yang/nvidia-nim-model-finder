@@ -4,28 +4,46 @@
 
 This page says what NIM Model Finder measures, how it counts, and what the numbers cannot tell. The code is in [src/probes.ts](src/probes.ts), [src/view.ts](src/view.ts) and [src/rules.ts](src/rules.ts).
 
+## Which period counts
+
+All figures use the period you choose on the page: the last 1, 3, 7, 14 or 30 days, 7 at first. Hosted models change quickly, so older results say little about today. They are deleted, and a measured value that is too old gives way to the claimed one.
+
 ## Principles
 
 1. A measured value and a claimed value are never mixed. The page always says which one it shows.
-2. An inconclusive test stores no value. An earlier value stays, with its date.
+2. An inconclusive test stores no value. An earlier value stays, with its date, until it is older than the time you keep results.
 3. A rate is always shown with its sample count.
 4. Our own problems do not count against a model: a used-up quota, a refused key and a broken connection are recorded, but left out of the uptime.
 
 ## Which models are tested
 
-| Group | On 2026-12-31 | Availability | Tool calling | Capabilities and context |
-|---|---|---|---|---|
-| Agent models: chat models that claim or showed tool calling | 13 | every 30 minutes | daily | weekly |
-| Other chat models and embedding models | 12 | every 6 hours | on request, chat only | on request, chat only |
-| Everything else | 8 | no | no | no |
+Only those you ask for. The Test button tests at once. Automatic tests cover the models you picked, at the intervals you chose, and only after you press Start.
+
+What can be tested follows the route NVIDIA documents for the model, not what kind of model it is.
+
+| Group | Availability | Tool calling | Capabilities and context |
+|---|---|---|---|
+| Agent models: chat models on the shared API that claim or showed tool calling | yes | yes | yes |
+| Other models called with messages | yes | on request | yes |
+| Models called with a text to embed | yes | no | no |
+| Models with an address of their own | address check only | no | no |
+| Models NVIDIA offers only as a download | no | no | no |
+
+The longer tests wait until the model has answered its latest check.
+
+An address check sends an empty request to the model's own address. A complaint about the missing fields proves that the address is there and takes the key, so it counts as a success; "out of service" and "not found" are answers too. The model itself is never run, so this costs no tokens and says nothing about the quality of its answers. Only a person can start one, and it never counts towards a rate or a verdict.
 
 ## Availability and speed
 
 Chat models count from 1 to 50 with at most 512 tokens of output. Embedding models turn one sentence into a vector. The check is passed when an answer arrives completely, no matter what it says. It fails when nothing arrives for 60 seconds.
 
-- **Uptime** is the share of passed checks. Tool tests do not count, because they are not spread evenly over the day.
-- **Time to first token** is the time until the first piece of answer, reasoning or tool call. "Typical" is the median of the last 7 days, from 5 values on. "Slowest 5%" is the 95th percentile, from 20 values on. Waiting for our own rate limit is not included.
+- **Uptime** is the share of passed automatic checks. Tool tests and the Test button do not count, because they are not spread evenly over the day.
+- **Time to first token** is the time until the first piece of answer, reasoning or tool call. "Typical" is the median of all answers, including those to the Test button, and the page shows how many there are. "Slowest 5%" is the 95th percentile of the automatic checks, from 20 values on. Waiting for our own rate limit is not included.
 - **Tokens per second** is the token count reported by the API, divided by the time after the first token. Without a reported count there is no value.
+
+## The Test button
+
+It sends the availability question once and, if the model answers and claims tool calling, the task "Call one tool" once; for a model with its own address it sends the address check instead. The result appears under "Right now". It counts for the speed, but for no rate and no verdict. A test you start waits up to three minutes, because some models really are that slow, while an automatic check still counts 60 seconds as a failure. The model page can also start a full round of the other tests, and that round counts.
 
 ## Tool calling
 
@@ -38,7 +56,7 @@ Each round has five tools to choose from: weather, calendar, file search, order 
 | No tool needed | 3 | The sum 17 + 25 is answered with 42, without a call |
 | Several steps | 3 | The order gives a tracking number, the tracking number gives a date, and the answer names this date |
 
-The first three tasks make up **tool-call success**, the last one is **multi-step success**. Both cover the last 30 days. Requests without an answer are left out, because they already lower the uptime, and so are answers that reached our limit of 8192 tokens. After three failed requests in a row the round stops.
+The first three tasks make up **tool-call success**, the last one is **multi-step success**. Requests without an answer are left out, because they already lower the uptime, and so are answers that reached our limit of 8192 tokens. After three failed requests in a row the round stops.
 
 ## Capabilities
 
@@ -62,7 +80,7 @@ The hosted API does not publish the deployed window, so the app asks for it:
 
 | Rule | Good | Usable | Samples needed |
 |---|---|---|---|
-| Uptime, 7 days | 97% | 85% | 20 |
+| Uptime | 97% | 85% | 20 |
 | Tool-call success | 95% | 80% | 13 |
 | Multi-step success | 90% | 65% | 3 |
 
@@ -74,18 +92,19 @@ The backups come from other publishers if possible, because models of one publis
 
 ## How many requests this takes
 
-| Test | Calculation | Per day |
-|---|---|---|
-| Availability, agent models | 13 models × 48 | 624 |
-| Tool calling | 13 models × 22 | 286 |
-| Availability, other models | 12 models × 4 | 48 |
-| Total | | 958 |
+| Test | Requests per model |
+|---|---|
+| Test button | 1, or 2 with a tool call |
+| Availability | 1 |
+| Tool calling | 22 |
+| Capabilities | 5 to 9 |
+| Context window | usually 1 or 2, at most 36 and one long input |
 
-The weekly test takes 5 to 9 requests per model for capabilities and usually 1 or 2 for the context window. A repeated request adds to these numbers.
+At the standard intervals one agent model takes 48 requests a day for availability, 22 for tool calling and at most 2 for the weekly tests. The page adds this up for the models you picked. A repeated request adds to these numbers.
 
 ## Limits of the method
 
 - The tasks are short. A long agent session can fail in ways that they do not show.
-- Three multi-step tasks a day are a small sample. Look at the count, not only at the percentage.
+- Three multi-step tasks per round are a small sample. Look at the count, not only at the percentage.
 - All results are from one computer, one network and one account.
 - The intelligence score rates the model in general. The hosted copy can behave differently.

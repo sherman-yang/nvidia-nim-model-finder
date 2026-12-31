@@ -10,7 +10,9 @@ export type Outcome =
   | "request_error"
   | "rate_limited"
   | "auth_error"
-  | "network_error";
+  | "network_error"
+  /** The address is there, but NVIDIA has taken the function behind it out of service. */
+  | "degraded";
 
 /** These say something about our key, quota or connection, not about the model. */
 export const OURS: ReadonlySet<string> = new Set(["rate_limited", "auth_error", "network_error"]);
@@ -19,6 +21,19 @@ export const OURS: ReadonlySet<string> = new Set(["rate_limited", "auth_error", 
 export function shorten(text: unknown, max = 220): string {
   const clean = String(text ?? "").replace(/\baccount\s+(['"]?)[\w-]{16,}\1/gi, "this account").replace(/\bnvapi-[\w-]+/g, "nvapi-…").replace(/\s+/g, " ").trim();
   return clean.length <= max ? clean : `${clean.slice(0, max - 1)}…`;
+}
+
+/**
+ * An address check sends an empty request on purpose. A complaint about the missing fields is the
+ * proof that the address is there and takes our key, so it counts as a success.
+ */
+export function classifyAddress(status: number, text: string): Outcome {
+  if (status >= 200 && status < 300) return "ok";
+  const guess = classifyHttpError(status, text);
+  if (guess !== "request_error" && guess !== "server_error") return guess;
+  if (/degraded function/i.test(text)) return "degraded";
+  if (status === 400 || status === 422) return "ok";
+  return guess;
 }
 
 export function classifyHttpError(status: number, text: string): Outcome {
