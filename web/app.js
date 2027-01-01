@@ -591,7 +591,7 @@ async function modelsPage({ query }) {
     active.replaceChildren(...chips.map(([text, next]) => h("button", {
       type: "button", className: "chip on", "aria-label": t`Remove the filter ${text}`, onclick: () => { change(next); drawControls(); }
     }, text, h("span", { "aria-hidden": "true" }, "×"))),
-    h("button", { type: "button", className: "plain", "data-key": "clear", onclick: () => act(() => reset({ ...purposeFilters(null), kind: "chat" }), message) }, t`Clear all filters, show only chat model`));
+    h("button", { type: "button", className: "plain", "data-key": "clear", onclick: () => act(() => reset({ ...purposeFilters(null), kind: "chat" }), message) }, t`Reset filters to chat models`));
   }
 
   function fill() {

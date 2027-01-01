@@ -74,7 +74,7 @@ export const TEXTS = {
   "Last 30 days": "最近 30 天", "Last 90 days": "最近 90 天", "Last 180 days": "最近 180 天", "Last year": "最近一年",
   "Must be able to": "必须支持", "More": "更多", "Labelled “Free Endpoint”": "标有“Free Endpoint”", "Partner endpoint": "合作方端点", "Can be downloaded": "可以下载",
   "Only values we tested": "只看我们实测的值", "Also show unknown values": "也显示未知的值", "Hide models that cannot be called": "隐藏无法调用的模型",
-  "Clear all filters, show only chat model": "清除所有筛选，只显示对话模型",
+  "Reset filters to chat models": "清除所有筛选，只显示对话模型",
   "chat": "对话", "embedding": "向量", "rerank": "重排序", "safety": "安全", "translation": "翻译", "decision": "决策", "extraction": "提取", "detection": "检测",
   "code-completion": "代码补全", "image": "图像", "video": "视频", "speech": "语音", "biology": "生物学", "science": "科学",
 
