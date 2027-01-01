@@ -55,7 +55,8 @@ NIM API ── tests ── probes ──┘       │
 - **No test without a person.** Tests spend your quota, so nothing runs until you press a button, and automatic tests are off after every start. What you choose is remembered, the running state is not.
 - **A click is not a sample.** Results of the Test button are stored under their own name and never enter the uptime.
 - **Places of their own.** A silent model blocks its place for a minute. Tests that you start have eight places and automatic ones four, so neither waits for the other.
-- **Stop means stop.** Waiting tests are dropped, and a running one ends before its next request. A stopped test stays due.
+- **A pause has an end.** When the API answers "too many requests", all requests wait as long as it asks, but never longer than 10 minutes. The page says so when the pause is long.
+- **Stop means stop.** Waiting tests are dropped, and a running one ends before its next request, also while it waits for a pause to end. A stopped test stays due.
 - **Only this computer.** Tests spend your quota. The server therefore refuses other host names, other websites and plain forms, and nothing that sends a request can be started by a plain link.
 - **A key goes in, never out.** A key saved on the page is checked with its provider first, then kept in a file that only your user account can open. The page learns where a key is set, not the key, and it is not in the history file.
 - **Outside text stays text.** Names and addresses from the sources may only contain harmless characters, and everything in an example is quoted, because people paste it into a shell.
@@ -64,7 +65,7 @@ NIM API ── tests ── probes ──┘       │
 
 `data/history.sqlite` holds the history. Claims (`facts`) and measurements are in separate tables, and each value has its source and time. Every single test is kept for the time you choose, so each percentage can be recalculated. The app deletes older results when it starts, every hour, and when you shorten the time.
 
-The first reading of a source is the starting point and brings no news. A failed reading of the model list or the catalogue is repeated after 15 minutes. From then on, differences go into `changes`. A model that is missing from a complete list is hidden at once and deleted after 24 hours, in case the list was incomplete for a moment.
+The first reading of a source is the starting point and brings no news. A failed reading of the model list or the catalogue is repeated after 15 minutes. From then on, differences go into `changes`. A model that is missing from a complete list is hidden at once and deleted after 24 hours, in case the list was incomplete for a moment. Until then it may still be in the choice for automatic tests, and it is dropped there with the next change or start.
 
 ## Checks
 

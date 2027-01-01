@@ -136,21 +136,27 @@ async function main(): Promise<void> {
     if (results.some((r) => !r.ok)) process.exitCode = 1;
     return results;
   };
-  /** Every reading command works on the first run, without an extra step. */
+  /** Every reading command works on the first run, and never shows an old list without saying so. */
   const views = async (): Promise<ModelView[]> => {
-    if (store.models().length === 0) {
-      console.error("First run: reading the model list, cards and scores…");
+    const first = store.models().length === 0;
+    if (first || monitor.refreshDue()) {
+      console.error(first ? "First run: reading the model list, cards and scores…" : "The model list is old: reading it again…");
       const failed = (await monitor.refresh()).filter((r) => !r.ok);
       for (const f of failed) console.error(`  ${f.source}: ${f.detail}`);
     }
+    const old = monitor.oldListFrom();
+    if (old) console.error(`The model list is from ${old.slice(0, 10)}. Models in it may be gone.`);
     return allViews(store);
   };
   const pick = (models: ModelView[], name: string): ModelView => {
     const exact = models.find((m) => m.id === name);
     if (exact) return exact;
-    const partial = models.filter((m) => m.id.toLowerCase().includes(name.toLowerCase()));
-    if (partial.length === 1) return partial[0];
-    throw new UsageError(partial.length === 0 ? `no model matches "${name}"` : `"${name}" matches ${partial.map((m) => m.id).join(", ")}`);
+    const wanted = name.toLowerCase();
+    // The name without its publisher goes before names that only contain it.
+    const named = models.filter((m) => m.id.toLowerCase() === wanted || m.id.toLowerCase().endsWith(`/${wanted}`));
+    const found = named.length > 0 ? named : models.filter((m) => m.id.toLowerCase().includes(wanted));
+    if (found.length === 1) return found[0];
+    throw new UsageError(found.length === 0 ? `no model matches "${name}"` : `"${name}" matches ${found.map((m) => m.id).join(", ")}`);
   };
 
   switch (command) {

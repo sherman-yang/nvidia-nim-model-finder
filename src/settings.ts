@@ -54,12 +54,14 @@ export function readSettings(store: Store): Settings {
 /**
  * Checks a change from the page and saves it. The error text is shown to the user.
  * `testable` names the models that can be tested automatically, `known` all models; the caller works them out.
+ * The page always sends the whole choice. A model in it that NVIDIA has removed since is dropped, not refused.
  */
 export function changeSettings(store: Store, change: Record<string, unknown>, testable: ReadonlySet<string>, known: ReadonlySet<string> = testable): Settings {
   const next = readSettings(store);
   if (change.watch !== undefined) {
-    if (!Array.isArray(change.watch) || !change.watch.every((id) => testable.has(id))) throw new Error("watch must be a list of models that can be tested automatically");
-    next.watch = [...new Set(change.watch as string[])].sort();
+    const before = new Set<unknown>(next.watch);
+    if (!Array.isArray(change.watch) || !change.watch.every((id) => testable.has(id) || before.has(id))) throw new Error("watch must be a list of models that can be tested automatically");
+    next.watch = [...new Set(change.watch as string[])].filter((id) => testable.has(id)).sort();
   }
   if (change.every !== undefined) {
     for (const [name, minutes] of Object.entries((change.every ?? {}) as Record<string, unknown>)) {

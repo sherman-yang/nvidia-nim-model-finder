@@ -28,8 +28,13 @@ export function memoryPace(): Pace {
   };
 }
 
+/** The longest pause, whatever the API asks for. After it the next request shows whether the API answers again. */
+export const MAX_PAUSE_MS = 10 * 60_000;
+
 /** A request may leave this much later than its slot. Beyond that it takes a new one. */
 const LATE_MS = 500;
+/** How often a waiting request looks whether its test was stopped. */
+const STOP_CHECK_MS = 250;
 
 export class Limiter {
   readonly intervalMs: number;
@@ -42,9 +47,13 @@ export class Limiter {
     this.#pace = pace;
   }
 
-  /** Resolves when the caller may send one request. Callers are served in order. */
-  reserve(): Promise<void> {
+  /**
+   * Resolves when the caller may send one request. Callers are served in order. It also resolves
+   * soon after `stopped` says true, so the caller has to ask again before it sends.
+   */
+  reserve(stopped?: () => boolean): Promise<void> {
     const turn = this.#chain.then(async () => {
+      if (stopped?.()) return;
       // A slot that falls into a pause is given up, so that the requests do not all start at its end.
       for (;;) {
         const slot = this.#pace.takeSlot(this.intervalMs);
@@ -55,12 +64,21 @@ export class Limiter {
       }
     });
     this.#chain = turn.catch(() => {});
-    return turn;
+    if (!stopped) return turn;
+    let watch: NodeJS.Timeout | undefined;
+    const given = new Promise<void>((resolve) => { watch = setInterval(() => { if (stopped()) resolve(); }, STOP_CHECK_MS); });
+    return Promise.race([turn, given]).finally(() => clearInterval(watch));
   }
 
-  /** Holds back every caller for at least this long, after the API said "too many requests". */
+  /** Holds back every caller for this long, after the API said "too many requests". */
   backoff(ms: number): void {
-    this.#pace.pause(Date.now() + ms);
+    this.#pace.pause(Date.now() + Math.min(ms, MAX_PAUSE_MS));
+  }
+
+  /** The end of the pause, or null when there is none. */
+  pausedUntil(): number | null {
+    const until = this.#pace.pausedUntil();
+    return until > Date.now() ? until : null;
   }
 
   async #until(time: number): Promise<void> {

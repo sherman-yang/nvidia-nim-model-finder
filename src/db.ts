@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { MAX_PAUSE_MS } from "./limiter.ts";
 import type { Pace } from "./limiter.ts";
 
 export type Kind =
@@ -125,6 +126,8 @@ export class Store implements Pace {
     if (version > 0 && version < 3) this.#db.exec("ALTER TABLE models ADD COLUMN access TEXT NOT NULL DEFAULT 'unknown'");
     this.#db.exec(SCHEMA);
     this.#db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+    // The computer's clock may have been set back since the pause was stored.
+    this.#db.prepare("UPDATE pace SET paused_until = MIN(paused_until, ?)").run(Date.now() + MAX_PAUSE_MS);
   }
 
   close(): void {

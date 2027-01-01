@@ -2,7 +2,7 @@
 
 [中文](CHANGELOG.zh-CN.md)
 
-## Unreleased
+## 2.1.0 (2027-01-01)
 
 - A [quick start](QUICKSTART.md) in five steps, from the key to a tested model
 - A filter for the models picked for automatic tests, and a button that removes the ones that keep failing
@@ -14,6 +14,12 @@
 - Keys on the page: save, check and remove the NVIDIA and Artificial Analysis keys without a restart
 - Two columns for intelligence, one for the Epoch AI score and one for the Artificial Analysis score
 - A moving bar that shows how far the automatic tests are, or when the next check is due
+- Fixed: a picked model that NVIDIA has removed no longer blocks changes to the choice for automatic tests
+- Fixed: a pause that the API asks for lasts 10 minutes at most, the page explains a long one, and Stop ends the waiting
+- Fixed: a history file that cannot be written fails the test and no longer ends the app
+- Fixed: a key with access to only some models is tried on up to five of them before it is called unclear
+- Fixed: the command line reads an old model list again, and says so when it can't
+- Fixed: on the command line, a complete model name is found even when other names contain it
 
 ## 2.0.0 (2026-12-31)
 

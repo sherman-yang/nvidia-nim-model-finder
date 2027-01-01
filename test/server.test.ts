@@ -235,6 +235,44 @@ test("old results are counted first and then deleted, and no figure uses them", 
   assert.equal((await model()).stats.uptime.total, 0);
 }));
 
+test("a picked model that is gone does not block the choice of others", () => {
+  const models: Record<string, Behaviour> = { "x/chat": good, "x/old": good, "x/new": good };
+  return run(async ({ port, monitor, store }) => {
+    await monitor.refresh();
+    await post(port, "/api/settings", { watch: ["x/chat", "x/old"] });
+    delete models["x/old"];
+    await monitor.refresh();
+    // The page sends the whole choice, and the model that is gone is still in it.
+    const { status, json } = await post(port, "/api/settings", { watch: ["x/chat", "x/old", "x/new"] });
+    assert.deepEqual([status, json.settings?.watch], [200, ["x/chat", "x/new"]]);
+    assert.equal((await post(port, "/api/settings", { watch: ["x/chat", "x/old"] })).status, 400, "it cannot be picked anew");
+    assert.deepEqual(readSettings(store).watch, ["x/chat", "x/new"]);
+  }, { models });
+});
+
+test("a database that cannot be written fails the test, not the app", () => run(async ({ port, monitor, store }) => {
+  await monitor.refresh();
+  const noteRun = store.noteRun;
+  store.noteRun = () => { throw new Error("database is locked"); };
+  await post(port, "/api/test", { models: ["x/chat"], suite: "quick" });
+  await monitor.whenIdle();
+  const [job] = monitor.jobs();
+  assert.deepEqual([job.state, job.passed, job.summary, job.finishedAt !== null], ["failed", false, "database is locked", true]);
+  store.noteRun = noteRun;
+  await post(port, "/api/test", { models: ["x/chat"], suite: "quick" });
+  await monitor.whenIdle();
+  assert.equal(monitor.jobs()[0].state, "done");
+}));
+
+test("the page learns how long the API wants us to wait", () => run(async ({ port, monitor }) => {
+  await monitor.refresh();
+  assert.equal((await request(port, "/api/status")).json.pausedUntil, null);
+  await post(port, "/api/test", { models: ["x/chat"], suite: "quick" });
+  await monitor.whenIdle();
+  const wait = Date.parse((await request(port, "/api/status")).json.pausedUntil) - Date.now();
+  assert.ok(wait > 20_000 && wait <= 30_000, `${wait} ms`);
+}, { models: { "x/chat": (_body, response) => fail(response, 429, "Too Many Requests", { "Retry-After": "30" }) }, env: { MAX_429_RETRIES: "0" } }));
+
 test("a removed model disappears at once and its data a day later", () => {
   const models: Record<string, Behaviour> = { "x/chat": good, "x/old": good };
   return run(async ({ port, monitor, store }) => {
@@ -416,6 +454,13 @@ test("a key that may only call models is accepted too", () => run(async ({ port,
   assert.equal((await post(port, "/api/keys", { name: "nvidia", key: LIMITED_KEY })).status, 200);
   await monitor.refresh();
 }, { key: "", ...guarded }));
+
+test("a listed model that the account cannot call says nothing about the key", () => run(async ({ port, monitor }) => {
+  await monitor.refresh();
+  assert.equal((await post(port, "/api/keys", { name: "nvidia", key: "nvapi-wrong-0123456789" })).status, 422);
+  assert.equal((await post(port, "/api/keys", { name: "nvidia", key: LIMITED_KEY })).status, 200);
+  await monitor.refresh();
+}, { key: "", files: guarded.files, models: { "a/gone": (_body, response) => fail(response, 404, "Not found for account"), ...guarded.models } }));
 
 test("a key is refused when it is no key, cannot be checked, or comes from elsewhere", () => run(async ({ port, keyFile }) => {
   for (const wrong of [{ name: "nvidia", key: "" }, { name: "nvidia", key: "short" }, { name: "nvidia", key: "nvapi-two lines\r\nX: 1" }, { name: "nvidia", key: 7 }, { name: "toString", key: GOOD_KEY }, { key: GOOD_KEY }]) {

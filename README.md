@@ -88,7 +88,7 @@ Add `--json` to any command that shows data. Call Node directly, so that nothing
 node --disable-warning=ExperimentalWarning src/cli.ts find coding-agent --json
 ```
 
-`picks` holds the recommended model and its backups. It is empty while no model has passed, so check it before you use the first entry. `results` holds every candidate with its verdict and reasons.
+`picks` holds the recommended model and its backups. It is empty while no model has passed, so check it before you use the first entry. `results` holds every candidate with its verdict and reasons. Notes, such as a model list that is old because it could not be read, go to standard error.
 
 ## Questions
 
@@ -144,12 +144,12 @@ Models, intervals, the time to keep results, the language and the keys are chose
 | `HOST` | `127.0.0.1` | Address the page listens on: `127.0.0.1` or `localhost`, so only this computer can open it |
 | `NIM_DATA_DIR` | `data` | Folder of the history |
 | `NIM_RPM` | `39` | Requests per minute, 39 at most |
-| `REFRESH_HOURS` | `12` | Time between readings of the sources |
+| `REFRESH_HOURS` | `12` | Time between readings of the sources. The command line reads an older list again before it answers |
 | `IDLE_TIMEOUT_MS` | `60000` | A request fails after this long without data |
 | `SLOW_TIMEOUT_MS` | `180000` | A test you started waits this long, because some models really are slow |
 | `HARD_TIMEOUT_MS` | `300000` | Longest time for one request |
 | `MAX_429_RETRIES` | `2` | Repeats after "too many requests" |
-| `BACKOFF_429_MS` | `10000` | First pause after "too many requests"; it doubles |
+| `BACKOFF_429_MS` | `10000` | First pause after "too many requests"; it doubles. No pause is longer than 10 minutes, also when NVIDIA asks for more |
 
 The rules of the verdicts are in [rules/presets.json](rules/presets.json). Change a limit or add a preset there. The models that NVIDIA has taken down are in [rules/retired.json](rules/retired.json), with the day NVIDIA named when it was asked.
 

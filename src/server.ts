@@ -142,18 +142,27 @@ async function lookup(app: App, raw: unknown) {
   return { name, state, endedOn, httpStatus: r.httpStatus, detail: shorten(r.error) };
 }
 
+/** How many models a key is tried on before the answer stays unclear. */
+const KEY_TRIES = 5;
+
 /** Tries a key on a model only when NVIDIA's list refuses it, because a key may be limited to models. */
 async function checkKey(app: App, name: KeyName, key: string): Promise<Verdict> {
   if (name === "artificialAnalysis") return checkArtificialAnalysis(app.config, key);
   await app.client.reserve();
   const answer = await checkNvidia(app.config, key);
   const models = allViews(app.store).filter((m) => m.listed && m.callStyle === "chat");
-  const model = models.find((m) => m.stats.now?.outcome === "ok") ?? models[0];
-  if (answer === "accepted" || !model) return answer;
-  // No server can grant this many tokens, so the request ends before the model does any work.
-  const { outcome } = await app.client.forJob(() => false, { apiKey: key }).chat({ model: model.id, messages: [{ role: "user", content: "Hi" }], max_tokens: 99_999_999 });
-  if (outcome === "auth_error") return "refused";
-  return ["ok", "request_error", "rate_limited"].includes(outcome) ? "accepted" : "unclear";
+  if (answer === "accepted" || models.length === 0) return answer;
+  const works = (m: (typeof models)[number]) => m.stats.now?.outcome === "ok";
+  const client = app.client.forJob(() => false, { apiKey: key });
+  // NVIDIA also lists models that an account cannot call. Such an answer says nothing about the key.
+  for (const model of [...models.filter(works), ...models.filter((m) => !works(m))].slice(0, KEY_TRIES)) {
+    // No server can grant this many tokens, so the request ends before the model does any work.
+    const { outcome } = await client.chat({ model: model.id, messages: [{ role: "user", content: "Hi" }], max_tokens: 99_999_999 });
+    if (outcome === "auth_error") return "refused";
+    if (["ok", "request_error", "rate_limited"].includes(outcome)) return "accepted";
+    if (outcome !== "unavailable") return "unclear";
+  }
+  return "unclear";
 }
 
 /** Reads what the new key opens, or forgets what the removed one had opened. */
@@ -211,6 +220,8 @@ function status(app: App) {
     lastTestAt: latest[0]?.at ?? null,
     sources: app.store.sourceRuns(),
     rpm: app.config.rpm,
+    /** The API wants no requests before this time. */
+    pausedUntil: app.client.pausedUntil === null ? null : new Date(app.client.pausedUntil).toISOString(),
     requests: RUN_TESTS,
     run: app.monitor.run(),
     nextCheckAt: app.monitor.nextCheckAt(),

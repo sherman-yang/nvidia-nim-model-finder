@@ -88,7 +88,7 @@ npm run nim -- changes
 node --disable-warning=ExperimentalWarning src/cli.ts find coding-agent --json
 ```
 
-`picks` 里是推荐的模型和备选。没有模型通过时它是空的，所以使用第一项之前请先检查。`results` 里是所有候选模型及其结论和理由。
+`picks` 里是推荐的模型和备选。没有模型通过时它是空的，所以使用第一项之前请先检查。`results` 里是所有候选模型及其结论和理由。提示信息会写到标准错误，例如模型列表因无法读取而过旧。
 
 ## 常见问题
 
@@ -144,12 +144,12 @@ NIM Model Finder 只会把你的 NVIDIA key 发给 NVIDIA。它来自环境变�
 | `HOST` | `127.0.0.1` | 页面监听的地址：`127.0.0.1` 或 `localhost`，因此只有本机能打开 |
 | `NIM_DATA_DIR` | `data` | 保存历史的文件夹 |
 | `NIM_RPM` | `39` | 每分钟请求数，最多 39 |
-| `REFRESH_HOURS` | `12` | 两次读取来源的间隔 |
+| `REFRESH_HOURS` | `12` | 两次读取来源的间隔。列表超过这个时间时，命令行会先重新读取再回答 |
 | `IDLE_TIMEOUT_MS` | `60000` | 超过这个时间没有数据，请求就算失败 |
 | `SLOW_TIMEOUT_MS` | `180000` | 你自己启动的测试会等这么久，因为有些模型确实很慢 |
 | `HARD_TIMEOUT_MS` | `300000` | 单个请求的最长时间 |
 | `MAX_429_RETRIES` | `2` | 收到“请求过多”后的重试次数 |
-| `BACKOFF_429_MS` | `10000` | 收到“请求过多”后的首次等待时间，之后加倍 |
+| `BACKOFF_429_MS` | `10000` | 收到“请求过多”后的首次等待时间，之后加倍。即使 NVIDIA 要求更久，一次等待也不超过 10 分钟 |
 
 结论的规则在 [rules/presets.json](rules/presets.json) 里。可以在那里修改界限或增加预设。NVIDIA 已下架的模型在 [rules/retired.json](rules/retired.json) 里，日期是向 NVIDIA 查询时它给出的停用日期。
 

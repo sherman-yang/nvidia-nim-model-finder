@@ -1447,6 +1447,8 @@ async function poll() {
   const keysLink = () => h("button", { type: "button", className: "plain", onclick: openKeys }, t`Keys`);
   if (!status.keySet) lines.push(h("p", {}, rich`Live tests are off, because there is no NVIDIA key yet. Add one under ${keysLink()} to measure uptime and tool calling.`));
   else if (status.keyRefused) lines.push(h("p", {}, rich`NVIDIA refuses the API key. Create a new one at build.nvidia.com and save it under ${keysLink()}.`));
+  // A few seconds are normal. Only a longer pause needs an explanation.
+  if (Date.parse(status.pausedUntil) - Date.now() > 20_000) lines.push(h("p", {}, t`NVIDIA asked for a pause. The next request leaves at ${new Date(status.pausedUntil).toLocaleTimeString(locale, { timeStyle: "short" })}. Stop ends waiting tests.`));
   if (status.refreshing && status.listed === 0) lines.push(h("p", {}, t`Reading the model list, cards and scores for the first time…`));
   if (failed.length) {
     lines.push(h("p", {}, t`Could not read ${failed.map((x) => `${SOURCE_NAMES[x.source] ?? x.source}${x.lastOkAt ? t` (showing data from ${when(x.lastOkAt)})` : ""}`).join(comma)}: ${fromServer(failed[0].detail)}`));

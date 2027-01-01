@@ -12,6 +12,7 @@ export const TEXTS = {
   "The local server does not answer. Start it again with {0}.": "本地服务没有响应。请用 {0} 重新启动。",
   "Live tests are off, because there is no NVIDIA key yet. Add one under {0} to measure uptime and tool calling.": "实时测试已关闭，因为还没有 NVIDIA key。请在{0}中添加，以测量可用率和工具调用。",
   "NVIDIA refuses the API key. Create a new one at build.nvidia.com and save it under {0}.": "NVIDIA 拒绝了这个 API key。请在 build.nvidia.com 创建新的 key，并在{0}中保存。",
+  "NVIDIA asked for a pause. The next request leaves at {0}. Stop ends waiting tests.": "NVIDIA 要求暂停请求。下一个请求将在 {0} 发出。点击“停止”可以结束等待中的测试。",
   "Reading the model list, cards and scores for the first time…": "正在首次读取模型列表、模型卡和分数…",
   "Could not read {0}: {1}": "无法读取 {0}：{1}", " (showing data from {0})": "（显示 {0} 的数据）",
   "{0} models, list read {1}.": "共 {0} 个模型，列表读取于 {1}。", "Last test {0}.": "最近一次测试：{0}。", "No tests yet.": "还没有测试。",

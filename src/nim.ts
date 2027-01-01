@@ -158,6 +158,11 @@ export class NimClient {
     return this.hasKey ? { Authorization: `Bearer ${this.#key()}` } : {};
   }
 
+  /** Until when the API wants no requests, or null. */
+  get pausedUntil(): number | null {
+    return this.#o.limiter.pausedUntil();
+  }
+
   /** Waits for a place in the shared queue, for a request that is sent elsewhere in the app. */
   reserve(): Promise<void> {
     return this.#o.limiter.reserve();
@@ -220,7 +225,7 @@ export class NimClient {
   async #paced(send: () => Promise<{ result: ChatResult; retryMs: number | null }>): Promise<ChatResult> {
     for (let attempt = 0; ; attempt += 1) {
       if (this.#o.stopped?.()) throw new Stopped();
-      await this.#o.limiter.reserve();
+      await this.#o.limiter.reserve(this.#o.stopped);
       if (this.#o.stopped?.()) throw new Stopped();
       const { result, retryMs } = await send();
       if (result.outcome !== "rate_limited") return result;

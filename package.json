@@ -1,6 +1,6 @@
 {
   "name": "nvidia-nim-model-finder",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Find, test and compare NVIDIA NIM models (build.nvidia.com) for coding agents and AI agents: uptime, latency, timeouts, tool calling, real context window and benchmark scores.",
   "type": "module",
   "bin": {

@@ -5,8 +5,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Store } from "../src/db.ts";
-import { Limiter } from "../src/limiter.ts";
-import { NimClient } from "../src/nim.ts";
+import { Limiter, MAX_PAUSE_MS, memoryPace } from "../src/limiter.ts";
+import { NimClient, Stopped } from "../src/nim.ts";
 import type { NimClientOptions } from "../src/nim.ts";
 import { call, delta, fail, fakeNim, say, sse } from "./fake.ts";
 import type { Behaviour } from "./fake.ts";
@@ -109,6 +109,36 @@ test("waits and repeats after 429, then gives up", async () => {
   const never = await ask((_b, res) => fail(res, 429, "Too Many Requests"));
   assert.equal(never.r.outcome, "rate_limited");
   assert.equal(never.fake.requests.length, 2);
+});
+
+test("a pause has a longest time, whatever the API asks for and whatever was stored", async () => {
+  const pace = memoryPace();
+  await ask((_b, res) => fail(res, 429, "Too Many Requests", { "Retry-After": "86400" }), { limiter: new Limiter(60_000, pace), maxRetries429: 0 });
+  const left = pace.pausedUntil() - Date.now();
+  assert.ok(left > MAX_PAUSE_MS - 5000 && left <= MAX_PAUSE_MS, `${left} ms`);
+
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "nim-finder-"));
+  const file = path.join(folder, "h.sqlite");
+  const earlier = new Store(file);
+  earlier.pause(Date.now() + 86_400_000);
+  earlier.close();
+  const store = new Store(file);
+  assert.ok(store.pausedUntil() <= Date.now() + MAX_PAUSE_MS);
+  store.close();
+  fs.rmSync(folder, { recursive: true });
+});
+
+test("Stop ends the waiting for a pause, also for those in line behind it", async () => {
+  const limiter = new Limiter(60_000);
+  limiter.backoff(3000);
+  let stopped = false;
+  const client = new NimClient({ baseUrl: "http://127.0.0.1:9/v1", apiKey: "k", limiter, idleTimeoutMs: 1000, hardTimeoutMs: 1000, maxRetries429: 0, backoff429Ms: 5 });
+  const job = client.forJob(() => stopped);
+  const start = performance.now();
+  const all = Promise.allSettled([1, 2, 3].map(() => job.chat({ model: "m", messages: [] })));
+  setTimeout(() => { stopped = true; }, 50);
+  for (const r of await all) assert.ok(r.status === "rejected" && r.reason instanceof Stopped);
+  assert.ok(performance.now() - start < 1500);
 });
 
 test("the limiter keeps its distance and honours a pause", async () => {

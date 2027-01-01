@@ -189,11 +189,26 @@ export class Monitor {
     }
   }
 
-  async tick(now = Date.now()): Promise<void> {
+  #lists() {
+    return this.#store.sourceRuns().filter((s) => s.source === "nvidia-list" || s.source === "nvidia-site");
+  }
+
+  /** True when the sources should be read again. */
+  refreshDue(now = Date.now()): boolean {
     // Both name models, so a failure of either is worth an early second try, but not every minute.
-    const lists = this.#store.sourceRuns().filter((s) => s.source === "nvidia-list" || s.source === "nvidia-site");
+    const lists = this.#lists();
     const wait = lists.some((s) => !s.ok) ? 15 * MINUTE : this.#config.refreshHours * 60 * MINUTE;
-    if (lists.length < 2 || lists.some((s) => now - Date.parse(s.at) >= wait)) await this.refresh();
+    return lists.length < 2 || lists.some((s) => now - Date.parse(s.at) >= wait);
+  }
+
+  /** When the model list was last read, if that is longer ago than it should be. Otherwise null. */
+  oldListFrom(now = Date.now()): string | null {
+    const read = this.#lists().map((s) => s.lastOkAt).filter((at) => at !== null).sort().at(-1);
+    return read && now - Date.parse(read) >= this.#config.refreshHours * 60 * MINUTE ? read : null;
+  }
+
+  async tick(now = Date.now()): Promise<void> {
+    if (this.refreshDue(now)) await this.refresh();
     if (now - this.#cleanedAt >= 60 * MINUTE) this.cleanUp(now);
     if (this.#automatic) this.#queueDue(now);
   }
@@ -267,8 +282,14 @@ export class Monitor {
     } catch (error) {
       if (!(error instanceof Stopped) && isOpen(job)) Object.assign(job, { state: "failed", summary: shorten((error as Error).message) });
     }
-    // A stopped test was not finished, so it stays due.
-    if ((job.state as Job["state"]) !== "stopped") this.#store.noteRun(job.modelId, job.suite, job.startedAt);
+    try {
+      // A stopped test was not finished, so it stays due.
+      if ((job.state as Job["state"]) !== "stopped") this.#store.noteRun(job.modelId, job.suite, job.startedAt);
+    } catch (error) {
+      // Nobody waits for this promise, so an error that got out would end the whole app.
+      console.error(`Monitor: ${(error as Error).message}`);
+      Object.assign(job, { state: "failed", passed: false, summary: shorten((error as Error).message) });
+    }
     job.finishedAt = new Date().toISOString();
   }
 
