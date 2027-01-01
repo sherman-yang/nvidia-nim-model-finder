@@ -8,11 +8,11 @@
 
 [中文](README.zh-CN.md)
 
-NIM Model Finder helps you choose a model on NVIDIA NIM ([build.nvidia.com](https://build.nvidia.com/models)) that really works for your AI agent. It tests the hosted models with your own API key: does a model answer, how fast is it, does it call tools correctly, and how large is the context window that is really deployed? You see the results next to NVIDIA's claims and published intelligence scores.
+NIM Model Finder is a free, open-source dashboard and command line that tests, compares and monitors the models on NVIDIA NIM ([build.nvidia.com](https://build.nvidia.com/models)) with your own API key, so that you can pick one that really works for your AI or coding agent. Does a model answer, how fast is it, does it call tools correctly, and how large is the context window that is really deployed? You see the results next to NVIDIA's claims and published intelligence scores.
 
 **What makes it different:** claimed and measured values are shown side by side, an untested model is called untested, and a missing score stays missing. Nothing is estimated, and every verdict comes with its reasons.
 
-It is free, runs on your computer as a web page and a command line, and speaks English and Chinese.
+It runs on your computer, and speaks English and Chinese.
 
 ![The table of NIM Model Finder with filters, a recommended model, and columns for intelligence, uptime, tool calls and context window](docs/page.png)
 
@@ -108,6 +108,10 @@ On 2026-12-31 NVIDIA's catalogue listed 90 models and labelled 28 of them "Free 
 
 An NVIDIA NIM model can be on the list and still time out or answer 404. `GET /v1/models` can return 200 while the chat request [gets no answer at all](https://forums.developer.nvidia.com/t/nvidia-nim-glm-5-3-chat-completions-time-out-while-v1-models-returns-http-200/385872), and the list also names models your account cannot call. On 2026-12-31 a request to `gemma-3-12b-it`, for example, was answered with "not found" for the account. Press **Test** to see what a model does for your key. One that cannot be called is marked "Avoid", and the filter "Hide models that cannot be called" leaves it out.
 
+### Is there a status page for NVIDIA NIM models?
+
+NIM Model Finder is a status page for the NVIDIA NIM models you pick, measured with your own key: a status bar over time, uptime, speed and the latest problems of each model. NVIDIA's own [status page](https://status.ngc.nvidia.com) shows build.nvidia.com as a whole, not each model. If you want to look without a key, [NIMStats](https://github.com/MauroDruwel/NIMStats) publishes the results of its own hourly tests. They are measured with another account from another place, so yours can differ.
+
 ### Where did DeepSeek, Llama 3.3 and gpt-oss go on build.nvidia.com?
 
 NVIDIA has taken the DeepSeek models, Llama 3.3 70B and gpt-oss-120b off build.nvidia.com. Asked on 2026-12-31, its API named these last days: `deepseek-v4.1-flash` 2026-11-16, `deepseek-v4-pro-0813` 2026-09-14, `llama-3.3-70b-instruct` 2026-08-26 and `gpt-oss-120b` 2026-09-03. Search for a name on the page to see the day it ended. [rules/retired.json](rules/retired.json) has the full list.
@@ -177,6 +181,7 @@ Fork it when your needs differ from these. The parts you would change are few: [
 - [DESIGN.md](DESIGN.md): how the parts work together
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to help
 - [CHANGELOG.md](CHANGELOG.md): what is new
+- [SECURITY.md](SECURITY.md): how to report a security problem
 
 ## License and sources
 

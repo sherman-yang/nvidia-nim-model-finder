@@ -17,7 +17,7 @@
 1. 选一个让你不满意的地方。较大的改动请先提 issue，免得白费功夫。
 2. fork 这个 repo，安装 Node.js 22.18 或更新版本，然后运行 `npm install`。只有类型检查需要它。
 3. 完成修改并加上测试。测试不需要 key。
-4. 运行 `npm run check` 和 `npm test`。
+4. 运行 `npm run check` 和 `npm test`。GitHub 会对每个 pull request 再运行一遍。
 5. 提交 pull request，说明对用户有什么改变。
 
 ## 怎样的修改容易被接受

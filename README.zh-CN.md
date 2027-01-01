@@ -8,11 +8,11 @@
 
 [English](README.md)
 
-NIM Model Finder 帮你在 NVIDIA NIM（[build.nvidia.com](https://build.nvidia.com/models)）上选出真正适合你的 AI Agent 的模型。它用你自己的 API key 实测托管模型：模型有没有回答、有多快、工具调用是否正确、实际部署的上下文窗口有多大。结果与 NVIDIA 的宣称值和公开的智能分数并排显示。
+NIM Model Finder 是一个免费开源的仪表盘和命令行工具，用你自己的 API key 测试、比较和监控 NVIDIA NIM（[build.nvidia.com](https://build.nvidia.com/models)）上的模型，帮你选出真正适合 AI Agent 或编程 Agent 的那一个。模型有没有回答、有多快、工具调用是否正确、实际部署的上下文窗口有多大。结果与 NVIDIA 的宣称值和公开的智能分数并排显示。
 
 **它的不同之处：** 宣称值和实测值并排显示，没测过就写没测过，没有分数就空着。任何数值都不估算，每个结论都附上理由。
 
-它是免费的，以网页和命令行的形式在你的电脑上运行，支持中文和英文。
+它在你的电脑上运行，支持中文和英文。
 
 ![NIM Model Finder 的表格：筛选条件、推荐的模型，以及智能分数、可用率、工具调用和上下文窗口等列](docs/page.zh-CN.png)
 
@@ -108,6 +108,10 @@ NIM Model Finder 用一张表比较最多 12 个 NVIDIA NIM 模型：状态随�
 
 NVIDIA NIM 模型即使在列表里，也可能超时或返回 404。`GET /v1/models` 返回 200 时，对话请求可能[完全没有回答](https://forums.developer.nvidia.com/t/nvidia-nim-glm-5-3-chat-completions-time-out-while-v1-models-returns-http-200/385872)；列表里也有你的账号无法调用的模型。例如 2026-12-31，对 `gemma-3-12b-it` 的请求得到的回答是此账号“找不到”。点击**测试**，就能看到模型对你的 key 有什么反应。无法调用的模型会标为“不建议使用”，筛选条件“隐藏无法调用的模型”可以隐藏它们。
 
+### NVIDIA NIM 模型有状态页吗？
+
+NIM Model Finder 就是你所选 NVIDIA NIM 模型的状态页，用你自己的 key 实测：每个模型都有随时间变化的状态条、可用率、速度和最近的问题。NVIDIA 自己的[状态页](https://status.ngc.nvidia.com)只显示 build.nvidia.com 的整体状态，不显示每个模型。如果想不用 key 直接查看，[NIMStats](https://github.com/MauroDruwel/NIMStats) 会公布它每小时测试的结果。那些结果来自另一个账号和另一个地点，所以你的可能不同。
+
 ### build.nvidia.com 上的 DeepSeek、Llama 3.3 和 gpt-oss 去哪了？
 
 NVIDIA 已把 DeepSeek 系列模型、Llama 3.3 70B 和 gpt-oss-120b 从 build.nvidia.com 下架。2026-12-31 查询时，它的 API 给出的停用日期是：`deepseek-v4.1-flash` 为 2026-11-16，`deepseek-v4-pro-0813` 为 2026-09-14，`llama-3.3-70b-instruct` 为 2026-08-26，`gpt-oss-120b` 为 2026-09-03。在页面上搜索名称，就能看到它的停用日期。完整列表在 [rules/retired.json](rules/retired.json) 里。
@@ -177,6 +181,7 @@ NIM Model Finder 只会把你的 NVIDIA key 发给 NVIDIA。它来自环境变�
 - [DESIGN.zh-CN.md](DESIGN.zh-CN.md)：各部分如何协作
 - [CONTRIBUTING.zh-CN.md](CONTRIBUTING.zh-CN.md)：如何参与
 - [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)：有什么更新
+- [SECURITY.zh-CN.md](SECURITY.zh-CN.md)：如何报告安全问题
 
 ## 许可证和来源
 

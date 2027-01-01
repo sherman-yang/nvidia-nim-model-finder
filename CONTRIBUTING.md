@@ -17,7 +17,7 @@ You don't have to write code to help: an idea, a question or a wrong result is j
 1. Pick something that annoys you. For a larger change, open an issue first, so that nobody works for nothing.
 2. Fork the repository, install Node.js 22.18 or newer, and run `npm install`. It is only needed for the type check.
 3. Make the change, with a test. The tests need no key.
-4. Run `npm run check` and `npm test`.
+4. Run `npm run check` and `npm test`. GitHub runs both again for every pull request.
 5. Open a pull request that says what changes for the user.
 
 ## What makes a change easy to accept
