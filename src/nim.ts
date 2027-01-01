@@ -333,6 +333,9 @@ export class NimClient {
         if (event.includes("data:")) events += 1;
         handleEvent(state, event);
       }
+      // The answer is complete. A server may hold the connection open after `[DONE]`, so stop
+      // reading instead of waiting for a close that may never come, and let go of the connection.
+      if (state.done) break;
     }
     if (buffer.trimStart().startsWith("data:")) {
       handleEvent(state, buffer.trim());
