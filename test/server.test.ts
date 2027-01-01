@@ -187,8 +187,11 @@ test("the choices are checked and remembered, but not that tests were running", 
   for (const wrong of [{ watch: ["x/none"] }, { watch: "x/chat" }, { every: { availability: 7 } }, { every: { sleep: 5 } }, { keepDays: 2 }]) {
     assert.equal((await post(port, "/api/settings", wrong)).status, 400, JSON.stringify(wrong));
   }
-  const { json } = await post(port, "/api/settings", { watch: ["x/chat"], every: { availability: 5 }, keepDays: 14 });
-  assert.deepEqual(json.settings, { watch: ["x/chat"], every: { availability: 5, tools: 1440, capabilities: 10_080 }, keepDays: 14 });
+  assert.deepEqual(readSettings(store), { watch: [], every: { availability: 30, tools: 1440, capabilities: 10_080 }, keepDays: 14 });
+  const often = await post(port, "/api/settings", { every: { tools: 180, capabilities: 1440 } });
+  assert.deepEqual([often.json.settings.every.tools, often.json.settings.every.capabilities], [180, 1440]);
+  const { json } = await post(port, "/api/settings", { watch: ["x/chat"], every: { availability: 5, tools: 1440, capabilities: 10_080 }, keepDays: 30 });
+  assert.deepEqual(json.settings, { watch: ["x/chat"], every: { availability: 5, tools: 1440, capabilities: 10_080 }, keepDays: 30 });
   assert.equal(json.requestsPerDay, 288 + 22 + 2);
   assert.deepEqual(readSettings(store), json.settings);
   monitor.setAutomatic(true);
@@ -203,10 +206,10 @@ test("old results are counted first and then deleted, and no figure uses them", 
   await monitor.tick();
   const at = (days: number) => new Date(Date.now() - days * DAY).toISOString();
   const probe = { modelId: "x/chat", suite: "heartbeat" as const, task: "count", outcome: "ok", httpStatus: 200, ttftMs: 5, totalMs: 5, tokensPerSecond: null, detail: "" };
-  for (const days of [0.5, 2, 5, 9]) store.addProbe({ ...probe, at: at(days) });
+  for (const days of [0.5, 2, 5, 20]) store.addProbe({ ...probe, at: at(days) });
   store.measure({ modelId: "x/chat", field: "context", value: 65_536, detail: "", measuredAt: at(2) });
   const model = async () => (await request(port, "/api/models")).json[0];
-  assert.equal((await model()).stats.uptime.total, 3, "nine days are more than the seven that are kept");
+  assert.equal((await model()).stats.uptime.total, 3, "twenty days are more than the fourteen that are kept");
   assert.deepEqual([(await model()).context.value, (await model()).context.basis], [65_536, "measured"]);
   assert.equal((await request(port, "/api/plan?keepDays=1")).json.olderThanKeep, 4);
   assert.equal(store.probes().length, 4, "asking deletes nothing");

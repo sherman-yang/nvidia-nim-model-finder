@@ -116,22 +116,44 @@ const SOURCE_NAMES = {
   "models.dev": "models.dev", epoch: "Epoch AI", "artificial-analysis": "Artificial Analysis", test: t`our test`
 };
 const SUITE_NAMES = { heartbeat: t`Availability`, quick: t`Quick test`, agent: t`Tool calling`, capability: t`Capabilities`, context: t`Context window`, address: t`Address check` };
-const FIELD_NAMES = { context: t`Context window`, contextAtLeast: t`Context window, at least`, outputLimit: t`Output limit`, maxOutput: t`Output limit`, freeEndpoint: t`Free endpoint`, endpoints: t`Endpoints`, deprecated: t`Deprecated`, ...CAPABILITY_NAMES };
+const FIELD_NAMES = { context: t`Context window`, contextAtLeast: t`Context window, at least`, outputLimit: t`Output limit`, maxOutput: t`Output limit`, freeEndpoint: t`Free endpoint`, endpoints: t`Endpoints`, deprecated: t`Deprecated`, runtimeStatus: t`NVIDIA says`, endpointUrl: t`Address`, ...CAPABILITY_NAMES };
 
 const mark = (level) => h("span", { className: `mark ${level}`, "aria-hidden": "true" }, SIGNS[level]);
 const verdict = (name) => h("span", { className: "verdict" }, mark(VERDICTS[name][0]), VERDICTS[name][1]);
 const link = (m, text = m.id) => h("a", { href: `#/model/${m.id}` }, text);
 const value = (v) => (v === true ? t`yes` : v === false ? t`no` : v === null ? t`nothing` : typeof v === "number" ? v.toLocaleString("en-US") : Array.isArray(v) ? v.join(", ") : fromServer(String(v)));
 
-function rateCell(rate) {
-  return rate.rate === null ? h("td", { className: "num" }, NONE) : h("td", { className: "num" }, percent(rate.rate), h("small", {}, t`${rate.ok} of ${rate.total}`));
+/** Two letters in a colour of their own, so that a publisher is found again at a glance. */
+function avatar(m) {
+  const words = m.publisher.split(/[^a-z0-9]+/i).filter(Boolean);
+  const letters = (words.length > 1 ? words.map((w) => w[0]).join("") : m.publisher).slice(0, 2).toUpperCase();
+  const tone = m.publisher === "nvidia" ? 0 : 1 + [...m.publisher].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % 9973, 11) % 7;
+  return h("span", { className: `avatar tone${tone}`, "aria-hidden": "true" }, letters);
+}
+
+/** A thin bar under a number. It repeats the number, so it says nothing to a screen reader. */
+function meter(share, level = "") {
+  const bar = h("i");
+  bar.style.width = `${Math.max(0, Math.min(1, share)) * 100}%`;
+  return h("span", { className: `meter ${level}`, "aria-hidden": "true" }, bar);
+}
+
+/** The bar is only coloured once there are enough samples for a verdict. */
+function rateCell(rate, limit, enough) {
+  if (rate.rate === null) return h("td", { className: "num" }, NONE);
+  const level = rate.total < enough ? "" : rate.rate >= limit.good ? "good" : rate.rate >= limit.usable ? "limit" : "bad";
+  return h("td", { className: "num" }, percent(rate.rate), meter(rate.rate, level), h("small", {}, t`${rate.ok} of ${rate.total}`));
 }
 function contextCell(m) {
   return m.context.value === null ? h("td", { className: "num" }, NONE) : h("td", { className: "num" }, tokens(m.context.value), h("small", {}, t(m.context.basis)));
 }
-function scoreCell(m) {
-  return h("td", { className: "num" }, m.intelligence ? m.intelligence.value.toFixed(1) : h("span", { className: "soft" }, t`no score`));
+/** The bar starts at the lowest score on the page, because the scale has no zero. */
+function scoreCell(m, low, high) {
+  return h("td", { className: "num" }, m.intelligence
+    ? [h("b", {}, m.intelligence.value.toFixed(1)), meter(high > low ? 0.08 + 0.92 * (m.intelligence.value - low) / (high - low) : 1)]
+    : h("span", { className: "soft" }, t`no score`));
 }
+const pageHead = (title, ...rest) => h("section", { className: "hero" }, h("h1", {}, title), rest);
 
 // ---------- State and routing ----------
 
@@ -173,7 +195,7 @@ async function draw({ focus = false } = {}) {
   }
   if (turn !== drawing) return;
   tip.hidden = true;
-  main.replaceChildren(...[content].flat());
+  main.replaceChildren(...[content].flat(Infinity));
   if (focus) {
     main.focus({ preventScroll: true });
     scrollTo(0, 0);
@@ -275,6 +297,7 @@ const SELECTS = [
   ["tps", t`Tokens per second, at least`, least([20, 50, 100, 150], String)],
   ["released", t`Released`, [["", t`Any time`], ["30", t`Last 30 days`], ["90", t`Last 90 days`], ["180", t`Last 180 days`], ["365", t`Last year`]]],
   ["where", t`How to call`, [["", t`Any way`], ["api", t`Shared API`], ["address", t`Its own address`], ["none", t`Download only`]]],
+  ["auto", t`Automatic tests`, [["", t`Any`], ["yes", t`Picked`], ["no", t`Not picked`]]],
   ["runtime", t`NVIDIA says`, [["", t`Anything`], ["ACTIVE", t`Running`], ["DEGRADED", t`Out of service`], ["INACTIVE", t`Stopped`]]]
 ];
 const SWITCHES = [
@@ -283,6 +306,8 @@ const SWITCHES = [
 ];
 const SORT_OF = { intelligence: "score", reliability: "uptime", speed: "ttft", context: "context", popularity: "calls" };
 const RANKS = ["does-not-fit", "avoid", "not-enough-data", "usable", "recommended"];
+/** The filters that are always in sight. The others are one click away. */
+const FIRST = new Set(["kind", "now", "verdict", "score", "context"]);
 const NOW_RANK = { server_error: -2, broken_stream: -2, empty: -2, request_error: -3, timeout: -4, unavailable: -5 };
 
 /** Values that look the same in the table count as the same, so that the next column decides. */
@@ -358,6 +383,7 @@ function fits({ model: m, verdict: v }, f) {
   if (f.where && (f.where === "api" ? !(m.callStyle === "chat" || m.callStyle === "embed") : m.callStyle !== f.where)) no = true;
   if (f.runtime && m.runtimeStatus !== f.runtime) no = true;
   if (f.now === "none" ? st.now : f.now && (!st.now || (st.now.outcome === "ok") !== (f.now === "ok"))) no = true;
+  if (f.auto && watched(m.id) !== (f.auto === "yes")) no = true;
   if (f.verdict && !(v === f.verdict || (f.verdict === "usable" && v === "recommended"))) no = true;
   if (f.score) need(m.intelligence?.value, (x) => x >= Number(f.score));
   if (f.context) need(f.tested && m.context.basis === "claimed" ? null : m.context.value, (x) => x >= Number(f.context));
@@ -390,10 +416,17 @@ async function modelsPage({ query }) {
   const testAll = h("button", { type: "button", className: "main", "data-key": "testAll" });
   const head = h("tr");
   const body = h("tbody");
+  const purposes = h("div", { className: "chips purposes", role: "group", "aria-label": t`Purpose` });
   const controls = h("div");
-  const auto = automaticPanel(() => shown.filter((r) => autoTestable(r.model)).map((r) => r.model.id));
+  const active = h("div", { className: "chips active" });
+  const auto = automaticPanel({
+    shownIds: () => shown.filter((r) => autoTestable(r.model)).map((r) => r.model.id),
+    failingIds: () => rows.filter((r) => watched(r.model.id) && r.model.stats.failedInARow >= FAILING).map((r) => r.model.id),
+    showPicked: () => act(() => reset({ ...purposeFilters(null), sort: f.sort, auto: "yes" }), message)
+  });
   let shown = [];
   let batch = 0;
+  let [low, high] = [0, 0];
 
   const change = (next) => {
     f = { ...f, ...next };
@@ -426,23 +459,48 @@ async function modelsPage({ query }) {
     const summary = h("summary", {});
     const name = () => { summary.textContent = f.publishers.length === 0 ? t`Any` : f.publishers.length === 1 ? f.publishers[0] : t`${f.publishers.length} selected`; };
     name();
+    purposes.replaceChildren(h("span", { className: "label" }, t`What for`), ...[null, ...rules.presets].map((p) => h("button", {
+      type: "button", className: "chip", "data-key": `purpose:${p?.id ?? "any"}`, title: p ? t(p.description) : null, "aria-pressed": String(f.purpose === (p?.id ?? "any")), onclick: () => act(() => reset(purposeFilters(p)), message)
+    }, p ? t(p.title) : t`Any purpose`)));
+    const select = ([key, label, options]) => h("label", {}, label, h("select", { "data-key": key, onchange: (e) => change({ [key]: e.target.value }) },
+      (choices[key] ?? options).map(([v, text]) => h("option", { value: v, selected: v === f[key] }, text))));
+    const open = localStorage.getItem("filters") === "open";
+    controls.className = open ? "open" : "";
     controls.replaceChildren(
-      h("div", { className: "chips", role: "group", "aria-label": t`Purpose` }, h("span", { className: "label" }, t`What for`),
-        [null, ...rules.presets].map((p) => h("button", {
-          type: "button", className: "chip", "data-key": `purpose:${p?.id ?? "any"}`, title: p ? t(p.description) : null, "aria-pressed": String(f.purpose === (p?.id ?? "any")), onclick: () => act(() => reset(purposeFilters(p)), message)
-        }, p ? t(p.title) : t`Any purpose`))),
-      h("div", { className: "filters" },
+      h("div", { className: "filters first" },
         h("label", {}, t`Name`, h("input", { type: "search", "data-key": "q", placeholder: t`Search`, value: f.q, oninput: (e) => change({ q: e.target.value }) })),
         h("div", { className: "field" }, t`Publisher`, h("details", { className: "pick" }, summary, h("div", {}, publishers.map((p) => h("label", {},
           h("input", { type: "checkbox", checked: f.publishers.includes(p), onchange: () => { change({ publishers: toggle(f.publishers, p) }); name(); } }), p))))),
-        SELECTS.map(([key, label, options]) => h("label", {}, label, h("select", { "data-key": key, onchange: (e) => change({ [key]: e.target.value }) },
-          (choices[key] ?? options).map(([v, text]) => h("option", { value: v, selected: v === f[key] }, text)))))),
-      h("div", { className: "chips", role: "group", "aria-label": t`Must be able to` }, h("span", { className: "label" }, t`Must be able to`),
-        Object.entries(CAPABILITY_NAMES).map(([key, text]) => chip(`can:${key}`, text, () => f.can.includes(key), () => change({ can: toggle(f.can, key) })))),
-      h("div", { className: "chips", role: "group", "aria-label": t`More` }, h("span", { className: "label" }, t`More`),
-        SWITCHES.map(([key, text]) => chip(key, text, () => f[key], () => change({ [key]: !f[key] }))),
-        h("button", { type: "button", className: "plain", "data-key": "clear", onclick: () => act(() => reset({ ...purposeFilters(null), kind: "chat" }), message) }, t`Clear all filters, show only chat model`)));
-    if (key) controls.querySelector(`[data-key="${key}"]`)?.focus();
+        SELECTS.filter(([key]) => FIRST.has(key)).map(select),
+        h("button", {
+          type: "button", className: "toggle", "data-key": "allFilters", "aria-expanded": String(open), onclick: () => {
+            localStorage.setItem("filters", open ? "closed" : "open");
+            drawControls();
+          }
+        }, open ? t`Fewer filters` : t`All filters`)),
+      open && h("div", { className: "more" },
+        h("div", { className: "filters" }, SELECTS.filter(([key]) => !FIRST.has(key)).map(select)),
+        h("div", { className: "chips", role: "group", "aria-label": t`Must be able to` }, h("span", { className: "label" }, t`Must be able to`),
+          Object.entries(CAPABILITY_NAMES).map(([key, text]) => chip(`can:${key}`, text, () => f.can.includes(key), () => change({ can: toggle(f.can, key) })))),
+        h("div", { className: "chips", role: "group", "aria-label": t`More` }, h("span", { className: "label" }, t`More`),
+          SWITCHES.map(([key, text]) => chip(key, text, () => f[key], () => change({ [key]: !f[key] }))))) || "");
+    if (key?.startsWith("purpose:")) purposes.querySelector(`[data-key="${key}"]`)?.focus();
+    else if (key) controls.querySelector(`[data-key="${key}"]`)?.focus();
+  }
+
+  /** Every filter in force, each with a way to drop it, also while its control is folded away. */
+  function drawActive() {
+    const chips = [
+      f.q && [f.q, { q: "" }],
+      ...f.publishers.map((p) => [p, { publishers: f.publishers.filter((x) => x !== p) }]),
+      ...SELECTS.filter(([key]) => f[key]).map(([key, label, options]) => [`${label}: ${options.find(([v]) => v === f[key])?.[1] ?? t(f[key])}`, { [key]: "" }]),
+      ...f.can.map((c) => [CAPABILITY_NAMES[c] ?? c, { can: f.can.filter((x) => x !== c) }]),
+      ...SWITCHES.filter(([key]) => f[key]).map(([key, text]) => [text, { [key]: false }])
+    ].filter(Boolean);
+    active.replaceChildren(...chips.map(([text, next]) => h("button", {
+      type: "button", className: "chip on", "aria-label": t`Remove the filter ${text}`, onclick: () => { change(next); drawControls(); }
+    }, text, h("span", { "aria-hidden": "true" }, "×"))),
+    h("button", { type: "button", className: "plain", "data-key": "clear", onclick: () => act(() => reset({ ...purposeFilters(null), kind: "chat" }), message) }, t`Clear all filters, show only chat model`));
   }
 
   function fill() {
@@ -474,7 +532,10 @@ async function modelsPage({ query }) {
       h("button", { type: "button", "data-key": "stop", onclick: () => act(() => api("stop", {}), message) }, t`Stop`)
     ]));
 
-    figures.replaceChildren(...keyFigures(rows, shown));
+    drawActive();
+    const scores = rows.map((r) => r.model.intelligence?.value).filter((v) => v !== undefined);
+    [low, high] = [Math.min(...scores), Math.max(...scores)];
+    figures.replaceChildren(...keyFigures(rows));
     best.replaceChildren(...bestPick(matching.length ? rows.filter((r) => matching.includes(r)) : []));
     clearSort.hidden = f.sort.length === 0;
     head.replaceChildren(...COLUMNS.map(([k, title]) => {
@@ -495,11 +556,12 @@ async function modelsPage({ query }) {
   }
 
   function tableRow(r) {
+    const limit = rules.thresholds;
     const m = r.model;
     const st = m.stats;
     return h("tr", {},
-      h("td", { className: "name" }, link(m), h("small", {},
-        [h("span", { className: "pub" }, m.publisher), " · ", [m.kind !== "chat" && t(m.kind), m.freeEndpoint === true && t`free`, m.partnerEndpoint && t`partner`, m.deprecated && t`deprecated`].filter(Boolean).join(comma)])),
+      h("td", { className: "name" }, h("div", { className: "who" }, avatar(m), h("div", {}, h("a", { href: `#/model/${m.id}`, title: m.id }, m.name), h("small", {},
+        [h("span", { className: "pub" }, m.publisher), [m.kind !== "chat" && t(m.kind), m.freeEndpoint === true && t`free`, m.partnerEndpoint && t`partner`, m.deprecated && t`deprecated`].filter(Boolean).join(comma)].filter(Boolean).flatMap((x, i) => (i ? [" · ", x] : [x])))))),
       h("td", { className: "num" }, autoTestable(m) && h("input", {
         type: "checkbox", checked: watched(m.id), "data-key": `auto:${m.id}`, "aria-label": t`Test ${m.id} automatically`,
         onchange: (e) => auto.watch(e.target.checked ? [...status.settings.watch, m.id] : status.settings.watch.filter((id) => id !== m.id))
@@ -510,7 +572,7 @@ async function modelsPage({ query }) {
       h("td", { className: "why" }, m.callStyle === "chat"
         ? [verdict(r.verdict), limits(r)]
         : [h("span", { className: "soft" }, t`Not rated`), h("small", {}, t`ratings are for models called with messages`)]),
-      scoreCell(m), rateCell(st.uptime), rateCell(st.tools), rateCell(st.multiStep),
+      scoreCell(m, low, high), rateCell(st.uptime, limit.uptime, limit.minHeartbeats), rateCell(st.tools, limit.tools, limit.minToolTasks), rateCell(st.multiStep, limit.multiStep, limit.minMultiStep),
       h("td", { className: "num" }, seconds(st.ttftMs), st.ttftCount > 0 && h("small", {}, `${st.ttftCount} ${st.ttftCount === 1 ? t`answer` : t`answers`}`)),
       h("td", { className: "num" }, st.tokensPerSecond ?? NONE), contextCell(m),
       h("td", { className: "num" }, m.monthlyCalls?.toLocaleString("en-US") ?? NONE),
@@ -560,16 +622,9 @@ async function modelsPage({ query }) {
   fill();
   showCompare();
   return [
-    h("h1", { className: "unseen" }, t`Models on NVIDIA NIM`),
-    h("section", { className: "panel filterbox", "aria-label": t`Filters` }, h("button", {
-      type: "button", className: "opener", "aria-expanded": "false", onclick: (e) => {
-        const open = e.currentTarget.parentElement.classList.toggle("open");
-        e.currentTarget.setAttribute("aria-expanded", String(open));
-      }
-    }, t`Filters`), controls),
+    h("section", { className: "hero" }, h("h1", { className: "unseen" }, t`Models on NVIDIA NIM`), purposes, h("div", { className: "lead" }, best, figures)),
+    h("section", { className: "filterbox", "aria-label": t`Filters` }, controls, active),
     auto.element,
-    best,
-    figures,
     h("div", { className: "row bar" }, count, testAll, progress, h("span", { className: "gap" }), compareLink, clearSort, refreshList),
     h("p", { className: "under" }, hidden, " ", message),
     gone,
@@ -578,8 +633,8 @@ async function modelsPage({ query }) {
   ];
 }
 
-/** The four numbers worth seeing before any filter is touched. */
-function keyFigures(rows, shown) {
+/** The numbers worth seeing before any filter is touched. */
+function keyFigures(rows) {
   const models = rows.map((r) => r.model);
   const answering = models.filter((m) => m.stats.now?.outcome === "ok");
   const withChat = answering.filter((m) => m.callStyle === "chat");
@@ -588,7 +643,6 @@ function keyFigures(rows, shown) {
   const card = (label, main, detail, big = true) =>
     h("div", { className: "figure" }, h("span", { className: "label" }, label), h("b", { className: big ? null : "name" }, main), detail && h("small", {}, detail));
   return [
-    card(t`Shown`, String(shown.length), t`of ${rows.length} models in NVIDIA's catalogue`),
     card(t`Answering now`, String(answering.length), t`${models.filter((m) => m.stats.now).length} checked, the rest not tested`),
     smartest
       ? card(t`Smartest that answers`, link(smartest, smartest.name), t`${smartest.intelligence.value.toFixed(1)} on the Epoch index`, false)
@@ -640,17 +694,16 @@ function bestPick(fitting) {
   const passed = fitting.filter((r) => r.verdict === "recommended" || r.verdict === "usable");
   const ready = fitting.filter((r) => r.verdict === "not-enough-data" && r.model.stats.now?.outcome === "ok" && !isSlow(r.model) && [null, "ok"].includes(r.model.stats.now.tool));
   const list = passed.length ? passed : ready;
-  if (list.length === 0) return [];
+  if (list.length === 0) return [h("section", { className: "best" }, h("span", { className: "label" }, t`Best for these filters`), h("strong", {}, t`Nothing to recommend yet`), h("span", { className: "soft" }, t`No model with these filters answered its latest check. Test them to find out.`))];
   const [first, ...rest] = list;
   const backups = [...rest.filter((r) => r.model.publisher !== first.model.publisher), ...rest.filter((r) => r.model.publisher === first.model.publisher)].slice(0, 2);
   const m = first.model;
-  return [h("section", { className: "best", "aria-label": t`Best model for these filters` }, h("div", {},
+  return [h("section", { className: "best", "aria-label": t`Best model for these filters` },
     h("span", { className: "label" }, passed.length ? t`Best for these filters` : t`Early result`),
-    h("strong", {}, link(m)),
+    h("strong", {}, avatar(m), link(m, m.name)),
     passed.length ? verdict(first.verdict) : h("span", { className: "soft small" }, t`answered its latest check, ${m.stats.uptime.total} of ${rules.thresholds.minHeartbeats} automatic checks so far`),
-    h("span", { className: "gap" }),
-    backups.length > 0 && h("span", { className: "small" }, h("span", { className: "label" }, t`If it fails `), backups.flatMap((b, i) => [i > 0 ? comma : "", link(b.model, b.model.name)])),
-    copyButton(t`Copy model ID`, m.id)))];
+    h("div", { className: "row" }, copyButton(t`Copy model ID`, m.id, true),
+      backups.length > 0 && h("span", { className: "small" }, h("span", { className: "label" }, t`If it fails `), backups.flatMap((b, i) => [i > 0 ? comma : "", link(b.model, b.model.name)]))))];
 }
 
 const limits = (finding) => {
@@ -672,7 +725,10 @@ const every = (minutes) => (minutes === 0 ? t`off` : minutes < 60 ? t`every ${mi
 const days = (n) => (n === 1 ? t`1 day` : t`${n} days`);
 const results = (n) => (n === 1 ? t`1 stored value` : t`${n.toLocaleString("en-US")} stored values`);
 
-function automaticPanel(shownIds) {
+/** A picked model counts as failing after this many failed automatic checks in a row. */
+const FAILING = 5;
+
+function automaticPanel({ shownIds, failingIds, showPicked }) {
   const message = h("span", { className: "problem", role: "alert" });
   const line = h("div", { className: "row" });
   const settings = h("div", { className: "settings" });
@@ -709,6 +765,13 @@ function automaticPanel(shownIds) {
     ask.querySelector("button:last-child").focus();
   };
 
+  /** Names the models first. What is picked may have changed by the time the answer comes. */
+  const removeFailing = () => {
+    const ids = failingIds();
+    confirm(t`Failed the last ${FAILING} automatic checks or more: ${ids.join(comma)}. Stop testing automatically? Stored results are kept.`,
+      t`Remove ${ids.length}`, () => watch(status.settings.watch.filter((id) => !ids.includes(id))));
+  };
+
   const keep = async (select) => {
     const next = Number(select.value);
     const { olderThanKeep } = await api(`plan?keepDays=${next}`);
@@ -729,17 +792,22 @@ function automaticPanel(shownIds) {
   function update(force = false) {
     if (!status) return;
     const { settings: now, automatic } = status;
-    const state = JSON.stringify([now, automatic, status.keySet, shownIds(), plan?.stored, plan?.requestsPerDay]);
+    const state = JSON.stringify([now, automatic, status.keySet, shownIds(), failingIds(), plan?.stored, plan?.requestsPerDay]);
     if (!force && state === drawn) return;
     drawn = state;
     const picked = now.watch.length;
     const add = shownIds().filter((id) => !now.watch.includes(id));
+    const failing = failingIds().length;
     line.replaceChildren(...[
-      h("b", {}, t`Automatic tests`), h("span", { className: `state ${automatic ? "on" : ""}` }, automatic ? t`Running` : t`Off`),
-      h("span", {}, picked === 0 ? t`No model picked yet` : t`${picked} ${picked === 1 ? "model" : "models"} picked`,
+      h("span", { className: `state ${automatic ? "on" : ""}` }, h("b", {}, t`Automatic tests`), h("span", {}, automatic ? t`Running` : t`Off`)),
+      h("span", {}, picked === 0 ? t`No model picked yet` : h("button", { type: "button", className: "plain", "data-key": "showPicked", title: t`Show only these models`, onclick: showPicked }, t`${picked} ${picked === 1 ? "model" : "models"} picked`),
         picked > 0 && plan && h("span", { className: "soft" }, t`, about ${plan.requestsPerDay.toLocaleString("en-US")} requests a day`)),
       h("span", { className: "gap" }), toggle,
       add.length > 0 && h("button", { type: "button", "data-key": "addShown", onclick: () => watch([...now.watch, ...add]) }, t`Add these ${add.length}`),
+      picked > 0 && h("button", {
+        type: "button", "data-key": "removeFailing", disabled: failing === 0, onclick: removeFailing,
+        title: failing === 0 ? t`No picked model failed its last ${FAILING} automatic checks` : t`Failed the last ${FAILING} automatic checks or more`
+      }, t`Remove failing (${failing})`),
       picked > 0 && h("button", { type: "button", "data-key": "removeAll", onclick: () => watch([]) }, t`Remove all`),
       h("button", {
         type: "button", className: automatic ? "danger" : "main", "data-key": "startStop", disabled: !status.keySet || (!automatic && picked === 0),
@@ -809,7 +877,7 @@ async function comparePage() {
   const all = await api("models");
   const models = [...compare].map((id) => all.find((m) => m.id === id)).filter(Boolean);
   if (models.length < 2) {
-    return [h("h1", {}, t`Compare`), h("p", {}, rich`Select two to four models in ${h("a", { href: modelsHash }, t`Models`)} to see them side by side.`)];
+    return [pageHead(t`Compare`), h("p", { className: "empty" }, rich`Select two to four models in ${h("a", { href: modelsHash }, t`Models`)} to see them side by side.`)];
   }
   const rate = (r) => (r.rate === null ? NONE : [percent(r.rate), h("small", {}, t`${r.ok} of ${r.total}`)]);
   const rows = [
@@ -826,11 +894,11 @@ async function comparePage() {
     [t`Released`, (m) => m.releaseDate ?? NONE]
   ].filter(Boolean);
   return [
-    h("h1", {}, t`Compare`),
-    h("div", { className: "scroll" }, h("table", {},
-      h("thead", {}, h("tr", {}, h("td"), models.map((m) => h("th", { scope: "col" }, link(m), h("br"), h("button", {
+    pageHead(t`Compare`),
+    h("div", { className: "scroll" }, h("table", { className: "compare" },
+      h("thead", {}, h("tr", {}, h("td"), models.map((m) => h("th", { scope: "col" }, h("div", { className: "who" }, avatar(m), h("div", {}, link(m, m.name), h("small", {}, m.publisher)), h("button", {
         type: "button", "aria-label": t`Remove ${m.id}`, onclick: () => { compare.delete(m.id); saveCompare(); void draw(); }
-      }, h("span", { className: "small" }, t`Remove`)))))),
+      }, t`Remove`)))))),
       h("tbody", {}, rows.map(([name, show]) => h("tr", {}, h("th", { scope: "row" }, name), models.map((m) => h("td", {}, show(m))))))))
   ];
 }
@@ -841,19 +909,25 @@ function changeText(c) {
   if (c.type === "added") return t`New on the list`;
   if (c.type === "removed") return t`No longer offered`;
   if (c.type === "returned") return t`Offered again`;
-  return `${FIELD_NAMES[c.field] ?? c.field}: ${value(c.oldValue)} → ${value(c.newValue)} (${SOURCE_NAMES[c.source] ?? c.source})`;
+  const show = (v) => h("span", { className: "was" }, c.field === "runtimeStatus" && RUNTIME[v] ? RUNTIME[v][1] : value(v));
+  return [`${FIELD_NAMES[c.field] ?? c.field} `, show(c.oldValue), " → ", show(c.newValue), h("span", { className: "soft small" }, ` ${SOURCE_NAMES[c.source] ?? c.source}`)];
 }
 
-const changeLog = (changes, withName) => h("ul", { className: "log" }, changes.map((c) => h("li", {},
-  h("span", { className: "soft small" }, when(c.at)),
-  h("span", {}, withName && [link({ id: c.modelId }), h("br")], changeText(c)))));
+/** Newest first, one block per day. */
+function changeLog(changes, withName) {
+  const byDay = Map.groupBy(changes, (c) => new Date(c.at).toLocaleDateString(locale, { dateStyle: "long" }));
+  return [...byDay].map(([day, list]) => h("section", { className: "day-log" }, h("h2", {}, day), h("ul", { className: "log" }, list.map((c) => {
+    const [publisher, name] = c.modelId.split("/");
+    return h("li", {}, h("time", { dateTime: c.at }, new Date(c.at).toLocaleTimeString(locale, { timeStyle: "short" })), withName && avatar({ publisher }),
+      h("div", {}, withName && h("div", {}, link({ id: c.modelId }, name), h("span", { className: "soft small" }, ` ${publisher}`)), h("div", {}, changeText(c))));
+  }))));
+}
 
 async function changesPage() {
   const changes = await api("changes");
   return [
-    h("h1", {}, t`Changes`),
-    h("p", { className: "soft" }, t`Models that came or went, and values that changed in a source or in our own tests.`),
-    changes.length ? changeLog(changes, true) : h("p", {}, t`Nothing has changed since the first reading. That reading is the starting point.`)
+    pageHead(t`Changes`, h("p", {}, t`Models that came or went, and values that changed in a source or in our own tests.`)),
+    changes.length ? changeLog(changes, true) : h("p", { className: "empty" }, t`Nothing has changed since the first reading. That reading is the starting point.`)
   ];
 }
 
@@ -867,22 +941,24 @@ async function modelPage({ id }) {
   const rate = (name, r) => fact(name, r.rate === null ? NONE : percent(r.rate), r.rate === null ? t`no samples` : t`${r.ok} of ${r.total}`);
   const chat = m.callStyle === "chat" && m.kind === "chat";
   const suites = chat ? ["agent", "capability", "context"] : [];
-  const kept = status?.settings.keepDays ?? 7;
+  const kept = status?.settings.keepDays ?? 14;
   const said = m.runtimeStatus && RUNTIME[m.runtimeStatus];
 
+  const part = (title, ...body) => h("section", { className: "part" }, h("h2", {}, title), body);
+  const facts = [
+    m.kind !== "chat" && t(m.kind), m.freeEndpoint === true ? t`labelled “Free Endpoint”` : m.partnerEndpoint ? t`partner endpoint` : null,
+    m.downloadable && t`can be downloaded`, m.license, m.releaseDate && t`released ${m.releaseDate}`
+  ].filter(Boolean);
+
   return [
-    h("h1", {}, m.id),
-    h("div", { className: "row" },
-      copyButton(t`Copy model ID`, m.id),
-      h("a", { href: m.cardUrl, rel: "noreferrer" }, t`Page at NVIDIA`),
-      h("span", { className: "soft small" }, [
-        m.listed ? null : t`No longer offered, last seen ${when(m.lastSeen)}`,
-        m.title !== m.name ? m.title : null, t(m.kind),
-        m.freeEndpoint === true ? t`labelled “Free Endpoint”` : m.partnerEndpoint ? t`partner endpoint` : null,
-        m.downloadable ? t`can be downloaded` : null,
-        m.license, m.releaseDate && t`released ${m.releaseDate}`, m.deprecatedAt && t`ends ${m.deprecatedAt}`
-      ].filter(Boolean).join(" · "))),
-    m.description && h("p", { className: "soft" }, m.description),
+    h("section", { className: "hero model" },
+      h("a", { className: "back", href: modelsHash }, "← ", t`Models`),
+      h("div", { className: "title" }, avatar(m),
+        h("div", {}, h("h1", {}, m.name), h("span", { className: "soft" }, m.id)),
+        h("div", { className: "row" }, copyButton(t`Copy model ID`, m.id, true), h("a", { className: "button", href: m.cardUrl, rel: "noreferrer" }, t`Page at NVIDIA`))),
+      m.description && h("p", {}, m.description),
+      h("div", { className: "chips" }, !m.listed && h("span", { className: "pill bad" }, t`No longer offered, last seen ${when(m.lastSeen)}`),
+        m.deprecatedAt && h("span", { className: "pill limit" }, t`ends ${m.deprecatedAt}`), facts.map((text) => h("span", { className: "pill" }, text)))),
     h("dl", { className: "facts" },
       fact(t`How to call`, WHERE[m.callStyle][0], m.endpoint ? m.endpoint.url.replace(/^https:\/\//, "") : WHERE[m.callStyle][1]),
       said && fact(t`NVIDIA says`, said[1], t`from its own list of services, not from a test`),
@@ -893,17 +969,20 @@ async function modelPage({ id }) {
       fact(t`First token`, seconds(st.ttftMs), st.ttftSlowMs === null ? (st.ttftCount ? t`typical of ${st.ttftCount}` : t`no answers yet`) : t`typical, slowest 5% from ${seconds(st.ttftSlowMs)}`),
       chat && fact(t`Context window`, m.context.value === null ? NONE : tokens(m.context.value), t(m.context.basis ?? t`not known`))),
     testable(m) && testPanel(m, suites),
-    h("h2", {}, t`${m.callStyle === "address" ? t`Address checks` : t`Uptime`}, last ${days(kept)}`), dayStrip(d.heartbeats, kept),
-    m.callStyle !== "address" && [h("h2", {}, t`Time to first token, last ${days(kept)}`), latencyChart(d.heartbeats, kept)],
-    chat && [h("h2", {}, t`Claimed and measured`), claimsTable(d)],
-    Object.keys(d.tasks).length > 0 && [h("h2", {}, t`Tool-calling tasks, last ${days(kept)}`), taskTable(d.tasks)],
-    Object.keys(st.failures).length > 0 && [h("h2", {}, t`Types of error, last ${days(kept)}`), failureChart(st.failures)],
-    d.recentFailures.length > 0 && [h("h2", {}, t`Latest problems`), h("div", { className: "scroll" }, h("table", {},
-      h("thead", {}, h("tr", {}, [t`When`, t`Test`, t`Result`, t`Detail`].map((name) => h("th", { scope: "col" }, name)))),
-      h("tbody", {}, d.recentFailures.map((p) => h("tr", {}, h("td", {}, when(p.at)), h("td", {}, TASKS[p.task] ?? SUITE_NAMES[p.suite]),
-        h("td", {}, OUTCOMES[p.outcome] ?? p.outcome), h("td", { className: "why" }, fromServer(p.detail) || NONE))))))],
-    d.snippets.length > 0 && [h("h2", {}, t`Use it`), codePanel(d.snippets)],
-    d.changes.length > 0 && [h("h2", {}, t`Changes`), changeLog(d.changes, false)]
+    h("div", { className: "columns" },
+      h("div", {},
+        part(t`${m.callStyle === "address" ? t`Address checks` : t`Uptime`}, last ${days(kept)}`, dayStrip(d.heartbeats, kept)),
+        chat && part(t`Claimed and measured`, claimsTable(d)),
+        d.recentFailures.length > 0 && part(t`Latest problems`, h("div", { className: "scroll" }, h("table", {},
+          h("thead", {}, h("tr", {}, [t`When`, t`Test`, t`Result`, t`Detail`].map((name) => h("th", { scope: "col" }, name)))),
+          h("tbody", {}, d.recentFailures.map((p) => h("tr", {}, h("td", {}, when(p.at)), h("td", {}, TASKS[p.task] ?? SUITE_NAMES[p.suite]),
+            h("td", {}, OUTCOMES[p.outcome] ?? p.outcome), h("td", { className: "why" }, fromServer(p.detail) || NONE)))))))),
+      h("div", {},
+        m.callStyle !== "address" && part(t`Time to first token, last ${days(kept)}`, latencyChart(d.heartbeats, kept)),
+        Object.keys(d.tasks).length > 0 && part(t`Tool-calling tasks, last ${days(kept)}`, taskTable(d.tasks)),
+        Object.keys(st.failures).length > 0 && part(t`Types of error, last ${days(kept)}`, failureChart(st.failures)),
+        d.snippets.length > 0 && part(t`Use it`, codePanel(d.snippets)),
+        d.changes.length > 0 && part(t`Changes`, changeLog(d.changes, false))))
   ].flat(Infinity).filter(Boolean);
 }
 
@@ -929,7 +1008,7 @@ function testPanel(m, suites) {
   }, t`Delete results`);
   clear.append(askFirst);
   return [
-    h("div", { className: "row tests" }, h("div", { className: "nowbox" }, nowCell(m)),
+    h("div", { className: "panel row tests" }, h("div", { className: "nowbox" }, nowCell(m)),
       testable(m) && testButton(m, message, m.callStyle === "address" ? t`Check the address` : t`Test now`),
       suites.map((suite) => h("button", { type: "button", disabled: off(suite), onclick: () => start(suite) }, SUITE_NAMES[suite])),
       suites.length > 0 && h("button", { type: "button", disabled: off("all"), onclick: () => start("all") }, t`Test everything`),
@@ -1022,7 +1101,7 @@ function dayStrip(heartbeats, kept) {
   const text = (d) => (d.total === 0 ? t`No test` : t`${percent(d.ok / d.total)} (${d.ok} of ${d.total})`);
   const entries = [...perDay];
   const W = chartWidth();
-  const cellWidth = Math.min(60, W / kept);
+  const cellWidth = Math.min(160, W / kept);
   const svg = s("svg", { viewBox: `0 0 ${W} 60`, role: "img", "aria-label": t`Uptime per day. ${entries.filter(([, d]) => d.total).length} of ${kept} days have tests.` });
   entries.forEach(([name, d], i) => {
     const cell = s("rect", { class: `day ${level(d)}`, x: i * cellWidth + 1, y: 1, width: cellWidth - 2, height: 36, rx: Math.min(4, cellWidth / 4) });
@@ -1035,12 +1114,15 @@ function dayStrip(heartbeats, kept) {
   label(kept * cellWidth - 1, "end", t`today`);
   const key2 = (color, name) => h("li", {}, (() => { const i = h("i"); i.style.background = color; return i; })(), name);
   return h("div", { className: "panel" }, svg,
-    h("ul", { className: "legend" }, key2("var(--good)", t`${percent(limit.good)} or more`), key2("var(--warn)", t`${percent(limit.usable)} or more`), key2("var(--bad)", t`less`), h("li", {}, t`outline: no test`)),
+    h("ul", { className: "legend" }, key2("var(--good)", t`${percent(limit.good)} or more`), key2("var(--warn)", t`${percent(limit.usable)} or more`), key2("var(--bad)", t`less`), h("li", {}, t`grey: no test`)),
     dataTable(t`Show as a table`, [t`Day`, t`Uptime`], entries.filter(([, d]) => d.total).reverse().map(([name, d]) => [name, text(d)])));
 }
 
 /** Charts are drawn in the width they get, so that their text keeps its size. */
-const chartWidth = () => Math.max(260, document.querySelector("main").clientWidth - 42);
+const chartWidth = () => {
+  const room = main.clientWidth - (innerWidth > 760 ? 48 : 26);
+  return Math.max(260, (innerWidth > 1100 ? (room - 24) / 2 : room) - 38);
+};
 
 function latencyChart(heartbeats, kept) {
   const from = Date.now() - kept * DAY;

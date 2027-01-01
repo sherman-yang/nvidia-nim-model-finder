@@ -71,6 +71,8 @@ export interface ModelView {
     /** All figures cover the period that the user keeps. */
     uptime24h: Rate;
     uptime: Rate;
+    /** How many of the newest automatic checks failed without an answer in between. */
+    failedInARow: number;
     tools: Rate;
     multiStep: Rate;
     ttftMs: number | null;
@@ -123,6 +125,12 @@ const rate = (ok: number, total: number): Rate => ({ ok, total, rate: total === 
 function uptime(beats: Probe[], since: string): Rate {
   const counted = beats.filter((p) => p.at >= since && !OURS.has(p.outcome));
   return rate(counted.filter((p) => p.outcome === "ok").length, counted.length);
+}
+
+/** Counts back from the newest check. Our own quota, key and connection problems say nothing about the model. */
+function failedInARow(beats: Probe[]): number {
+  const counted = beats.filter((p) => !OURS.has(p.outcome));
+  return counted.length - 1 - counted.findLastIndex((p) => p.outcome === "ok");
 }
 
 const TRANSPORT = new Set(["timeout", "server_error", "broken_stream", "empty", "unavailable", "request_error"]);
@@ -220,6 +228,7 @@ export function buildView(m: ModelRecord, facts: Fact[], measurements: Measureme
     stats: {
       uptime24h: uptime(beats, ago(DAY)),
       uptime: uptime(beats, ""),
+      failedInARow: failedInARow(beats),
       tools: taskRate(agent, TOOL_TASKS),
       multiStep: taskRate(agent, new Set(["multi_step"])),
       ttftMs: percentile(numbers(answered.map((p) => p.ttftMs)), 0.5, 1),

@@ -6,8 +6,8 @@ import type { ModelView } from "./view.ts";
 /** Possible minutes between automatic tests. 0 means "off". */
 export const INTERVALS = {
   availability: [0, 5, 10, 15, 30, 60, 120, 360],
-  tools: [0, 360, 720, 1440, 10_080],
-  capabilities: [0, 10_080, 43_200]
+  tools: [0, 180, 360, 720, 1440, 10_080],
+  capabilities: [0, 1440, 10_080, 43_200]
 } as const;
 export type AutoTest = keyof typeof INTERVALS;
 export const KEEP_DAYS = [1, 3, 7, 14, 30] as const;
@@ -20,7 +20,7 @@ export interface Settings {
   keepDays: number;
 }
 
-const DEFAULTS: Settings = { watch: [], every: { availability: 30, tools: 1440, capabilities: 10_080 }, keepDays: 7 };
+const DEFAULTS: Settings = { watch: [], every: { availability: 30, tools: 1440, capabilities: 10_080 }, keepDays: 14 };
 
 /** Unknown or outdated values fall back to the default, so an old file never stops the app. */
 export function readSettings(store: Store): Settings {

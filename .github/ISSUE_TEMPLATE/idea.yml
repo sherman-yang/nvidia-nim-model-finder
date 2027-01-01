@@ -1,0 +1,33 @@
+name: Idea
+description: Something is missing or annoys you. One sentence is enough.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: Any language is fine. 中文也可以。
+  - type: textarea
+    id: moment
+    attributes:
+      label: When did you last need this?
+      placeholder: Yesterday my agent stopped because the model no longer answered, and then I had to…
+    validations:
+      required: true
+  - type: textarea
+    id: wish
+    attributes:
+      label: What should have happened instead?
+    validations:
+      required: true
+  - type: dropdown
+    id: use
+    attributes:
+      label: What do you use NIM models for?
+      multiple: true
+      options:
+        - A coding agent
+        - An agent or automation with tools
+        - Long documents
+        - Images
+        - Data extraction
+        - Chat
+        - Something else

@@ -6,7 +6,7 @@ This page says what NIM Model Finder measures, how it counts, and what the numbe
 
 ## Which period counts
 
-All figures use the period you choose on the page: the last 1, 3, 7, 14 or 30 days, 7 at first. Hosted models change quickly, so older results say little about today. They are deleted, and a measured value that is too old gives way to the claimed one.
+All figures use the period you choose on the page: the last 1, 3, 7, 14 or 30 days, 14 at first. Hosted models change quickly, so older results say little about today. They are deleted, and a measured value that is too old gives way to the claimed one.
 
 ## Principles
 
@@ -38,6 +38,8 @@ An address check sends an empty request to the model's own address. A complaint 
 Chat models count from 1 to 50 with at most 512 tokens of output. Embedding models turn one sentence into a vector. The check is passed when an answer arrives completely, no matter what it says. It fails when nothing arrives for 60 seconds.
 
 - **Uptime** is the share of passed automatic checks. Tool tests and the Test button do not count, because they are not spread evenly over the day.
+- **Failing** means that the last 5 automatic checks or more all failed, with no answer in between. Failures of your own key, quota or connection are left out. "Remove failing" uses this number, the verdict does not.
+- **Bars in the table** repeat the number above them. The one for intelligence runs from the lowest to the highest score in the catalogue. The ones for uptime, tool calls and multi-step tasks take the colour of the limits only when there are enough samples for a verdict; until then they are grey.
 - **Time to first token** is the time until the first piece of answer, reasoning or tool call. "Typical" is the median of all answers, including those to the Test button, and the page shows how many there are. "Slowest 5%" is the 95th percentile of the automatic checks, from 20 values on. Waiting for our own rate limit is not included.
 - **Tokens per second** is the token count reported by the API, divided by the time after the first token. Without a reported count there is no value.
 

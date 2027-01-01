@@ -1,0 +1,35 @@
+name: Problem
+description: The app shows something wrong, or doesn't work.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for telling me. Any language is fine. 中文也可以。 **Please remove your API key and account ID.**
+  - type: textarea
+    id: happened
+    attributes:
+      label: What did you do, and what happened?
+      placeholder: |
+        1. I pressed Test in the row of a model.
+        2. It says "No answer in time", but the same model answers in my own program.
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Which model?
+      placeholder: publisher/model-name, or "all of them"
+  - type: input
+    id: version
+    attributes:
+      label: Version, Node.js and system
+      description: The version is in package.json. "node --version" shows the one of Node.js.
+      placeholder: 2.0.0, Node.js 22.18, macOS
+  - type: checkboxes
+    id: private
+    attributes:
+      label: Private data
+      options:
+        - label: My text and pictures show no API key and no account ID.
+          required: true

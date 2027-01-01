@@ -2,6 +2,12 @@
 
 [中文](CHANGELOG.zh-CN.md)
 
+## Unreleased
+
+- A filter for the models picked for automatic tests, and a button that removes the ones that keep failing
+- A new look for every page: the best model at the top, the main filters in one row, bars under the rates, and a badge for each publisher
+- Automatic tests of tool calling every 3 hours, and of capabilities and context every day. Results are kept for 14 days at first
+
 ## 2.0.0 (2026-12-31)
 
 - Every model in NVIDIA's catalogue, read from its pages for machines, with how each one is called and what NVIDIA's own service list says about it

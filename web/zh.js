@@ -101,7 +101,7 @@ export const TEXTS = {
   "Compare {0}": "对比 {0}", "Compare {0} models": "对比 {0} 个模型", "Four models are the most that can be compared at once.": "一次最多对比四个模型。",
 
   // Figures and best model
-  "Shown": "显示", "of {0} models in NVIDIA's catalogue": "NVIDIA 目录中共 {0} 个模型", "Answering now": "当前有回答", "{0} checked, the rest not tested": "已检查 {0} 个，其余未测试",
+  "Answering now": "当前有回答", "{0} checked, the rest not tested": "已检查 {0} 个，其余未测试",
   "Smartest that answers": "有回答的模型中最聪明的", "{0} on the Epoch index": "Epoch 指数 {0}", "no scored model has answered yet": "还没有带分数的模型回答过",
   "Fastest answer": "回答最快", "first token in {0}": "首个 token 用时 {0}", "no speed measured yet": "还没有测过速度",
   "Best model for these filters": "符合筛选的最佳模型", "Best for these filters": "符合筛选的最佳选择", "Early result": "早期结果",
@@ -115,7 +115,12 @@ export const TEXTS = {
 
   // Automatic tests and stored data
   "Automatic tests": "自动测试", "Off": "已关闭", "No model picked yet": "还没有选择模型", "{0} {1} picked": "已选 {0} 个模型", ", about {0} requests a day": "，每天约 {0} 个请求",
-  "Intervals and stored data": "间隔和已保存的数据", "Add these {0}": "加入这 {0} 个", "Remove all": "全部移除", "Pick models in the Auto column first": "请先在“自动”列选择模型",
+  "Intervals and stored data": "间隔和已保存的数据", "Add these {0}": "加入这 {0} 个", "Remove all": "全部移除",
+  "All filters": "全部筛选", "Fewer filters": "收起筛选", "Remove the filter {0}": "移除筛选：{0}", "Address": "地址",
+  "Nothing to recommend yet": "暂无推荐", "No model with these filters answered its latest check. Test them to find out.": "符合筛选的模型中，没有一个在最近一次检查中回答。测试一下就知道。",
+  "Picked": "已选", "Not picked": "未选", "Show only these models": "只显示这些模型", "Remove {0}": "移除这 {0} 个",
+  "Remove failing ({0})": "移除持续失败的模型（{0}）", "No picked model failed its last {0} automatic checks": "已选模型中，没有最近 {0} 次自动检查全部失败的", "Failed the last {0} automatic checks or more": "最近至少 {0} 次自动检查全部失败",
+  "Failed the last {0} automatic checks or more: {1}. Stop testing automatically? Stored results are kept.": "最近至少 {0} 次自动检查全部失败：{1}。不再自动测试吗？已保存的结果会保留。", "Pick models in the Auto column first": "请先在“自动”列选择模型",
   "Capabilities and context": "能力和上下文", "Keep results for": "结果保留时间", "Cancel": "取消", "Delete": "删除", "Delete and save": "删除并保存",
   "Keeping {0} deletes {1}. This cannot be undone.": "只保留 {0} 会删除 {1}，无法恢复。",
   "Only {0} availability checks fit into {1}, and a verdict needs {2}.": "{1} 内只能完成 {0} 次可用性检查，而得出结论需要 {2} 次。",
@@ -141,7 +146,7 @@ export const TEXTS = {
   "Address checks": "地址检查", "{0}, last {1}": "{0}，最近 {1}", "Time to first token, last {0}": "首个 token 用时，最近 {0}", "Claimed and measured": "宣称值与实测值",
   "Tool-calling tasks, last {0}": "工具调用任务，最近 {0}", "Types of error, last {0}": "错误类型，最近 {0}", "Latest problems": "最近的问题", "Use it": "使用示例",
   "When": "时间", "Result": "结果", "Detail": "详情", "Claimed": "宣称", "Measured": "实测", "How it was measured": "测量方式", "Task": "任务", "Everything else": "其他结果", "Error": "错误", "Times": "次数",
-  "No test": "没有测试", "Uptime per day. {0} of {1} days have tests.": "每日可用率。{1} 天中有 {0} 天做过测试。", "{0} or more": "{0} 或以上", "less": "更低", "outline: no test": "空框：没有测试",
+  "No test": "没有测试", "Uptime per day. {0} of {1} days have tests.": "每日可用率。{1} 天中有 {0} 天做过测试。", "{0} or more": "{0} 或以上", "less": "更低", "grey: no test": "灰色：没有测试",
   "Show as a table": "以表格显示", "Day": "日期", "Red triangles are failed requests.": "红色三角形表示失败的请求。",
   "Time to first token, {0} answers and {1} failed requests.": "首个 token 用时，{0} 次回答，{1} 次失败的请求。",
   "No automatic checks in this period. Pick the model in the Auto column and start the automatic tests to see a history.": "这段时间没有自动检查。请在“自动”列选中这个模型并开始自动测试，即可看到历史。"

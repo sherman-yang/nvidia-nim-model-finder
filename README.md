@@ -1,6 +1,10 @@
 # NIM Model Finder
 
-[![MIT license](https://img.shields.io/github/license/sherman-yang/nvidia-nim-model-finder)](LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/sherman-yang/nvidia-nim-model-finder)](https://github.com/sherman-yang/nvidia-nim-model-finder/releases/latest)
+[![Stars](https://img.shields.io/github/stars/sherman-yang/nvidia-nim-model-finder?style=flat)](https://github.com/sherman-yang/nvidia-nim-model-finder)
+[![Forks](https://img.shields.io/github/forks/sherman-yang/nvidia-nim-model-finder?style=flat)](https://github.com/sherman-yang/nvidia-nim-model-finder/forks)
+[![Node.js 22.18 or newer](https://img.shields.io/badge/Node.js-22.18%2B-5fa04e)](https://nodejs.org)
+[![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 [中文](README.zh-CN.md)
 
@@ -26,10 +30,10 @@ It is not a proxy or a router, and it does not test NIM containers on your own h
 
 ## Features
 
-- **Filters.** Presets for coding agents, tool-calling agents, long documents, images, data extraction, fast chat and embeddings, and filters for everything the app knows. They can be combined, and the page address keeps them. The page starts with every model; "Clear all filters, show only chat model" leaves the models you can talk to.
+- **Filters.** Presets for coding agents, tool-calling agents, long documents, images, data extraction, fast chat and embeddings, and filters for everything the app knows. They can be combined, and the page address keeps them. The main ones are always in view, "All filters" opens the rest, and every filter in force is a tag that one click removes. The page starts with every model; "Clear all filters, show only chat model" leaves the models you can talk to.
 - **The whole catalogue.** Every model NVIDIA publishes, read from its own pages: the ones on the shared API, the ones with an address of their own, and the ones you can only download. Each one says which it is. A search for a model that NVIDIA has taken down shows the day it ended.
 - **Test now.** Every row has a Test button, and one button tests all models that the filters show. A button says "In line" or "Testing…" and stays locked while its model is being checked. A model with its own address is checked at that address, with an empty request.
-- **Automatic tests, if you want them.** You pick the models and the intervals, and you start and stop them. They are off after every start.
+- **Automatic tests, if you want them.** You pick the models and the intervals, and you start and stop them. They are off after every start. New picks are added to the ones you have. A click on "13 models picked" shows only those, and "Remove failing" takes out the ones whose last 5 automatic checks all failed, once you confirm.
 - **Clear verdicts.** Recommended, Usable with limits, Avoid or Not enough data, always with the reasons. There is no mystery total score.
 - **Reliability for agents.** Uptime, correct tool calls, finished multi-step tasks, and what went wrong.
 - **Sorted your way.** Click a column to see its best values first, again to turn the order round, and once more to stop sorting by it. More columns decide between equal values: click Uptime, then Intelligence, to see the smartest of the most reliable models. Models without a value always come last.
@@ -96,7 +100,11 @@ node --disable-warning=ExperimentalWarning src/cli.ts find coding-agent --json
 
 ### Which NVIDIA NIM model is best for a coding agent?
 
-It changes, because models come and go and the hosted endpoints have good and bad days. Click **Coding agent** on the page or run `npm run nim -- find coding-agent`. NIM Model Finder first checks uptime, tool calling, multi-step tasks and context window, and then sorts the models that pass by intelligence score.
+There is no permanent best NVIDIA NIM model for a coding agent, because models come and go and the hosted endpoints have good and bad days. To see which one works today, click **Coding agent** on the page or run `npm run nim -- find coding-agent`. NIM Model Finder first checks uptime, tool calling, multi-step tasks and context window, and then sorts the models that pass by intelligence score.
+
+### How do I compare NVIDIA NIM models?
+
+NIM Model Finder puts two to four NVIDIA NIM models side by side, with verdict, uptime, tool calls, speed, context window and intelligence score. Tick them in the table and open **Compare**, or run `npm run nim -- compare glm-5.3 minimax-m3.1`. To compare all of them at once, sort the table by one or more columns.
 
 ### Which NVIDIA NIM models are free?
 
@@ -104,47 +112,47 @@ On 2026-12-31 NVIDIA's catalogue listed 90 models and labelled 28 of them "Free 
 
 ### Why does an NVIDIA NIM model time out or answer 404?
 
-Being on the list does not mean that a model answers. `GET /v1/models` can return 200 while the chat request [gets no answer at all](https://forums.developer.nvidia.com/t/nvidia-nim-glm-5-3-chat-completions-time-out-while-v1-models-returns-http-200/385872), and the list also names models your account cannot call. On 2026-12-31 a request to `gemma-3-12b-it`, for example, was answered with "not found" for the account. Press **Test** to see what a model does for your key. One that cannot be called is marked "Avoid", and the filter "Hide models that cannot be called" leaves it out.
+An NVIDIA NIM model can be on the list and still time out or answer 404. `GET /v1/models` can return 200 while the chat request [gets no answer at all](https://forums.developer.nvidia.com/t/nvidia-nim-glm-5-3-chat-completions-time-out-while-v1-models-returns-http-200/385872), and the list also names models your account cannot call. On 2026-12-31 a request to `gemma-3-12b-it`, for example, was answered with "not found" for the account. Press **Test** to see what a model does for your key. One that cannot be called is marked "Avoid", and the filter "Hide models that cannot be called" leaves it out.
 
 ### Where did DeepSeek, Llama 3.3 and gpt-oss go on build.nvidia.com?
 
-NVIDIA has taken them down. Asked on 2026-12-31, its API named these last days: `deepseek-v4.1-flash` 2026-11-16, `deepseek-v4-pro-0813` 2026-09-14, `llama-3.3-70b-instruct` 2026-08-26 and `gpt-oss-120b` 2026-09-03. Search for a name on the page to see the day it ended. [rules/retired.json](rules/retired.json) has the full list.
+NVIDIA has taken the DeepSeek models, Llama 3.3 70B and gpt-oss-120b off build.nvidia.com. Asked on 2026-12-31, its API named these last days: `deepseek-v4.1-flash` 2026-11-16, `deepseek-v4-pro-0813` 2026-09-14, `llama-3.3-70b-instruct` 2026-08-26 and `gpt-oss-120b` 2026-09-03. Search for a name on the page to see the day it ended. [rules/retired.json](rules/retired.json) has the full list.
 
 ### How do I check whether a NIM model supports tool calling?
 
-Look at "Claimed and measured" on the page of the model, or press **Tool calling** there. NIM Model Finder gives the model tasks with one right answer: call one tool, pick the right one of several, call none when none is needed, and use the result of one call in the next. It counts how often name and arguments are exactly right.
+NIM Model Finder checks tool calling with tasks that have one right answer: call one tool, pick the right one of several, call none when none is needed, and use the result of one call in the next. It counts how often name and arguments are exactly right. Press **Tool calling** on the page of the model to start, and see the result next to NVIDIA's claim under "Claimed and measured".
 
 ### What is the rate limit of the NVIDIA NIM API?
 
-Users [report 40 requests a minute](https://forums.developer.nvidia.com/t/getting-429-too-many-request-for-nim-cloud-api/335755) for a free account. We know of no number from NVIDIA itself. NIM Model Finder sends at most 39 in any 60 seconds, however many tests you start, but it cannot see other programs that use the same key.
+Users [report 40 requests a minute](https://forums.developer.nvidia.com/t/getting-429-too-many-request-for-nim-cloud-api/335755) for a free NVIDIA NIM account. We know of no number from NVIDIA itself. NIM Model Finder sends at most 39 in any 60 seconds, however many tests you start, but it cannot see other programs that use the same key.
 
 ### Why does a model show "Not enough data"?
 
-It has not been tested often enough. A verdict needs 20 automatic availability checks, and for agents also 13 tool tasks and 3 multi-step tasks. Until then the page shows an early result: the best model that fits your filters and answered its latest check. A perfect result from two tests would say very little.
+NIM Model Finder shows "Not enough data" until a model has had 20 automatic availability checks, and for agents also 13 tool tasks and 3 multi-step tasks. Until then the page shows an early result: the best model that fits your filters and answered its latest check. A perfect result from two tests would say very little.
 
 ### Does the Test button change the uptime?
 
-No. People press it when something looks wrong, so twenty clicks during one outage would ruin a good model's rate. Its result appears under "Right now" and counts only for the speed.
+The Test button does not change the uptime of a model. People press it when something looks wrong, so twenty clicks during one outage would ruin a good model's rate. Its result appears under "Right now" and counts only for the speed.
 
 ### How long are results kept?
 
-As long as you choose on the page: 1, 3, 7, 14 or 30 days, 7 at first. Every figure uses only this period, and older results are deleted. A model that leaves NVIDIA's list disappears from the page at once, and its data is deleted a day later.
+NIM Model Finder keeps test results for 14 days at first, and you can choose 1, 3, 7, 14 or 30 days on the page. Every figure uses only this period, and older results are deleted. A model that leaves NVIDIA's list disappears from the page at once, and its data is deleted a day later.
 
 ### Where does the intelligence score come from?
 
-From the [Epoch Capabilities Index](https://epoch.ai/eci) by Epoch AI. It rates the model in general, not NVIDIA's hosted copy. Many models have no score, and then the app says so. With your own Artificial Analysis key, their index is shown next to it on your computer.
+The intelligence score is the [Epoch Capabilities Index](https://epoch.ai/eci) by Epoch AI. It rates the model in general, not NVIDIA's hosted copy. Many models have no score, and then the app says so. With your own Artificial Analysis key, their index is shown next to it on your computer.
 
 ### Why is the context window different from the model card?
 
-A hosted model can be deployed with a smaller window than the model supports. Published sources also disagree: on 2026-12-31 the NVIDIA card of `minimax-m3.1-flash` said 1,000,000 tokens and models.dev said 262,144. The app asks the endpoint itself and shows what it answers.
+NVIDIA can deploy a hosted model with a smaller context window than the model supports. Published sources also disagree: on 2026-12-31 the NVIDIA card of `minimax-m3.1-flash` said 1,000,000 tokens and models.dev said 262,144. The app asks the endpoint itself and shows what it answers.
 
 ### How many requests do the tests use?
 
-None, until you start them. The Test button takes one request, or two for a model with tool calling. For automatic tests the page shows the number per day before you start: five agent models with the standard intervals take about 360. All requests share one limit of at most 39 per minute. [METHODOLOGY.md](METHODOLOGY.md) has the calculation.
+NIM Model Finder sends no test request until you start a test. The Test button takes one request, or two for a model with tool calling. For automatic tests the page shows the number per day before you start: five agent models with the standard intervals take about 360. All requests share one limit of at most 39 per minute. [METHODOLOGY.md](METHODOLOGY.md) has the calculation.
 
 ### Is my key or data sent anywhere?
 
-Your NVIDIA key goes only to NVIDIA. It is read from the environment and never stored. The results stay in a database file on your computer, and the page only answers requests from this computer.
+NIM Model Finder sends your NVIDIA key only to NVIDIA. It is read from the environment and never stored. The results stay in a database file on your computer, and the page only answers requests from this computer.
 
 ## Settings
 
@@ -173,6 +181,20 @@ The rules of the verdicts are in [rules/presets.json](rules/presets.json). Chang
 - A model you can only download is listed with what NVIDIA says about it, and nothing more.
 - Speed and uptime are measured from your computer. They can be different elsewhere.
 - If the computer sleeps or the app is closed, the history has a gap.
+
+## Make it your own
+
+Fork it when your needs differ from these. The parts you would change are few: [rules/presets.json](rules/presets.json) holds the presets and the limits of the verdicts, `src/probes.ts` the questions and tool tasks the models get, `src/sources.ts` and `src/catalog.ts` the places where models are read, and `src/nim.ts` the requests. To use it for another provider with an OpenAI-compatible API, start with the last three.
+
+## Report a problem
+
+- **Something is wrong or missing:** [report a problem](https://github.com/sherman-yang/nvidia-nim-model-finder/issues/new?template=problem.yml) or [suggest an idea](https://github.com/sherman-yang/nvidia-nim-model-finder/issues/new?template=idea.yml). Remove your key and account ID first.
+
+## Support this project
+
+- Tell a friend whose agent keeps running into timeouts.
+- [Give this repository a star](https://github.com/sherman-yang/nvidia-nim-model-finder).
+- Help with code: [CONTRIBUTING.md](CONTRIBUTING.md) shows the first change in five steps.
 
 ## Documentation
 

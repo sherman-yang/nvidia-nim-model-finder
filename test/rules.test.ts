@@ -86,3 +86,15 @@ test("percentiles need enough values", () => {
   assert.equal(percentile(values, 0.95, 20), 95);
   assert.equal(percentile([1, 2, 3], 0.5, 5), null);
 });
+
+test("failures in a row are counted back from the newest check, without our own problems", () => {
+  const count = (...outcomes: string[]) => buildView(
+    { id: "a/m", publisher: "a", name: "m", kind: "chat", access: "api", listed: true, firstSeen: "", lastSeen: "" }, [], [],
+    outcomes.map((outcome, i) => ({ modelId: "a/m", suite: "heartbeat", task: "count", at: new Date(NOW + i * 60_000).toISOString(), outcome, httpStatus: 200, ttftMs: null, totalMs: 1, tokensPerSecond: null, detail: "" })), NOW
+  ).stats.failedInARow;
+  assert.equal(count(), 0);
+  assert.equal(count("timeout", "timeout", "ok"), 0);
+  assert.equal(count("ok", "timeout", "server_error", "timeout"), 3);
+  assert.equal(count("timeout", "timeout"), 2, "a model that never answered");
+  assert.equal(count("ok", "timeout", "network_error", "rate_limited", "timeout", "auth_error"), 2);
+});
