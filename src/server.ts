@@ -336,6 +336,22 @@ async function api(app: App, request: http.IncomingMessage, url: URL): Promise<u
   }
 }
 
+/**
+ * The address of a request. A target that is not a path on this server, such as `*` or
+ * `//elsewhere/path`, is not found: `//` alone has no host for `new URL` to fall back on, and
+ * `//host/path` names another site.
+ */
+function requestUrl(target: string | undefined): URL {
+  if (!target || !target.startsWith("/") || target.startsWith("//")) {
+    throw new HttpError(404, "not found");
+  }
+  try {
+    return new URL(target, "http://local");
+  } catch {
+    throw new HttpError(404, "not found");
+  }
+}
+
 export function createServer(app: App): http.Server {
   return http.createServer((request, response) => {
     const send = (code: number, type: string, body: string | Buffer) => {
@@ -353,7 +369,7 @@ export function createServer(app: App): http.Server {
     void (async () => {
       try {
         checkCaller(request, app.config);
-        const url = new URL(request.url ?? "/", "http://local");
+        const url = requestUrl(request.url);
         if (url.pathname.startsWith("/api/")) return json(200, await api(app, request, url));
         const file = FILES[url.pathname];
         if (!file || (request.method !== "GET" && request.method !== "HEAD")) throw new HttpError(404, "not found");
