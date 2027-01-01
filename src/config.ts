@@ -1,4 +1,4 @@
-// Settings come from environment variables only. The API key is never read from a file.
+// Settings from environment variables. Keys saved on the page are added by keys.ts.
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 

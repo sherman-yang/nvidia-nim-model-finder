@@ -74,7 +74,7 @@ test("every text of the page has a Chinese version, and none is left over", () =
 test("no sentence of the page is written without a translation", () => {
   const plain = literals(read("web/app.js")).filter((l) => !/(^|[^\w])(t|rich)$/.test(l.before));
   const sentence = (key: string) => /^\W*[A-Z][a-z]+(\W|$)/.test(key.replace(/\{\d+\}/g, ""));
-  const names = ["NIM Model Finder", "Content-Type", "Escape", "Epoch AI", "Artificial Analysis", "Epoch Capabilities Index", "English"];
+  const names = ["NIM Model Finder", "Content-Type", "Escape", "Enter", "Epoch AI", "Artificial Analysis", "Epoch Capabilities Index", "English"];
   assert.deepEqual(plain.map((l) => l.key).filter((key) => sentence(key) && !names.includes(key)), []);
 });
 

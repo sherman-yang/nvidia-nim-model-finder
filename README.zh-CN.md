@@ -53,13 +53,37 @@ export NVIDIA_API_KEY="nvapi-..."
 npm start
 ```
 
-打开 `http://localhost:4920`。没有 key 时可以看到公开数据，但不会进行任何测试。可以在 [build.nvidia.com](https://build.nvidia.com) 创建 key。
+打开 `http://localhost:4920`。除了 `export` 这一行，也可以在页面的**密钥**中保存 key。没有 key 时可以看到公开数据，但不会进行任何测试。申请方法见下一节。
 
-在你要求之前，不会测试任何模型。点击某一行的**测试**，或点击**测试这 N 个**测试筛选出的所有模型。结果显示在“当前状态”一列。
+在你要求之前，不会测试任何模型。点击某一行的**测试**，或点击**测试这 N 个**测试筛选出的所有模型。结果显示在“当前状态”一列。旁边的菜单可以加上工具调用、能力和上下文窗口，并显示需要多少请求。测试结束后，一个按钮就能把通过的模型加入自动测试。
 
 它帮你找到模型了吗？[给这个仓库点个 star](https://github.com/sherman-yang/nvidia-nim-model-finder)。GitHub 上的很多排名取决于 star，你的 star 能帮助有同样问题的人找到它。
 
 如果需要可用率和结论，请为你关注的模型勾选**自动**，再点击**开始**。一个结论需要 20 次可用性检查，每 30 分钟检查一次时大约需要 10 小时。应用只能在运行时测量。
+
+## API key
+
+| Key | 用途 | 费用 |
+|---|---|---|
+| NVIDIA | 测试模型 | 开发用途免费 |
+| Artificial Analysis | 填充“AA 分数”列，可选 | 免费方案：仅限内部使用，组织员工少于 150 人 |
+
+**申请 NVIDIA key**
+
+1. 在 [build.nvidia.com/settings/api-keys](https://build.nvidia.com/settings/api-keys) 登录，没有账号可以在那里注册。
+2. 创建一个 key 并复制，它以 `nvapi-` 开头。
+
+**申请 Artificial Analysis key**
+
+1. 打开 [artificialanalysis.ai/data-api](https://artificialanalysis.ai/data-api)，选择免费的 API key。
+2. 登录或注册，创建一个 key 并复制。他们的条款不允许再次公开这些分数。
+
+**设置 key**
+
+- **在页面上：** 点击右上角的**密钥**，粘贴 key，点击**保存**。应用会先验证，然后立即使用。
+- **或在终端里，** 在 `npm start` 之前运行：`export NVIDIA_API_KEY="..."` 或 `export ARTIFICIAL_ANALYSIS_API_KEY="..."`。
+
+两处都设置时，使用页面上保存的 key。
 
 ## 命令行
 
@@ -104,7 +128,7 @@ node --disable-warning=ExperimentalWarning src/cli.ts find coding-agent --json
 
 ### 怎样比较 NVIDIA NIM 模型？
 
-NIM Model Finder 可以把两到四个 NVIDIA NIM 模型并排比较，包括结论、可用率、工具调用、速度、上下文窗口和智能分数。在表格中勾选模型并打开**对比**，或运行 `npm run nim -- compare glm-5.3 minimax-m3.1`。想一次比较全部模型，请在表格中按一列或多列排序。
+NIM Model Finder 可以把最多 12 个 NVIDIA NIM 模型画在一起比较：状态随时间的变化、成功率、速度、上下文窗口和智能分数，时间范围从最近 3 小时到 7 天。在表格中勾选模型并打开**对比**。在终端中，`npm run nim -- compare glm-5.3 minimax-m3.1` 可以对比两到四个模型。想一次比较全部模型，请在表格中按一列或多列排序。
 
 ### 哪些 NVIDIA NIM 模型是免费的？
 
@@ -140,7 +164,7 @@ NIM Model Finder 初始会把测试结果保留 14 天，你可以在页面上�
 
 ### 智能分数从哪里来？
 
-智能分数是 Epoch AI 的 [Epoch Capabilities Index](https://epoch.ai/eci)。它评价的是模型本身，不是 NVIDIA 托管的版本。很多模型没有分数，应用会直接说明。如果你有自己的 Artificial Analysis key，它的指数会在你的电脑上并排显示。
+智能分数是 Epoch AI 的 [Epoch Capabilities Index](https://epoch.ai/eci)。它评价的是模型本身，不是 NVIDIA 托管的版本。很多模型没有分数，应用会直接说明。表格另有一列显示 Artificial Analysis 的指数，设置你自己的免费 key 后才有数据，只在你的电脑上显示。两者的刻度不同，只能在同一列内比较数字。
 
 ### 为什么上下文窗口和模型卡不一样？
 
@@ -152,16 +176,16 @@ NVIDIA 部署托管模型时，上下文窗口可能比模型本身支持的小�
 
 ### 我的 key 或数据会被发送到别处吗？
 
-NIM Model Finder 只会把你的 NVIDIA key 发给 NVIDIA。它从环境变量读取，从不保存。结果保存在你电脑上的数据库文件里，页面只响应来自本机的请求。
+NIM Model Finder 只会把你的 NVIDIA key 发给 NVIDIA。它来自环境变量，或页面上的**密钥**。在页面上保存的 key 以明文存放在 `data/keys.json`，只有你的用户账号能打开，Git 也会忽略它。页面不会再显示它。结果保存在你电脑上的数据库文件里，页面只响应来自本机的请求。
 
 ## 设置
 
-模型、间隔、结果的保留时间和语言在页面上选择。其他设置都是环境变量，除了 key 以外都有默认值。
+模型、间隔、结果的保留时间、语言和 key 在页面上设置。其他设置都是环境变量，除了 key 以外都有默认值。
 
 | 变量 | 默认值 | 含义 |
 |---|---|---|
-| `NVIDIA_API_KEY` | 无 | 你的 key，测试时需要 |
-| `ARTIFICIAL_ANALYSIS_API_KEY` | 无 | 可选的第二个智能分数，只在你的电脑上显示 |
+| `NVIDIA_API_KEY` | 无 | 你的 key，测试时需要。页面上**密钥**中保存的 key 优先 |
+| `ARTIFICIAL_ANALYSIS_API_KEY` | 无 | 可选的第二个智能分数，只在你的电脑上显示。也可以在页面的**密钥**中设置 |
 | `PORT` | `4920` | 页面的端口 |
 | `HOST` | `127.0.0.1` | 页面监听的地址：`127.0.0.1` 或 `localhost`，因此只有本机能打开 |
 | `NIM_DATA_DIR` | `data` | 保存历史的文件夹 |

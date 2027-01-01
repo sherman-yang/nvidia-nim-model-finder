@@ -20,6 +20,7 @@ NIM API ── tests ── probes ──┘       │
 | File | Task |
 |---|---|
 | `src/config.ts` | Reads and checks the environment variables |
+| `src/keys.ts` | Keeps and checks the keys saved on the page |
 | `src/catalog.ts` | Reads NVIDIA's catalogue pages for machines |
 | `src/sources.ts` | Reads the model list, cards, metadata and scores |
 | `src/card.ts` | Finds limits in the text of a model card |
@@ -31,8 +32,9 @@ NIM API ── tests ── probes ──┘       │
 | `src/errors.ts` | Sorts error texts of the hosted API |
 | `src/probes.ts` | The tests |
 | `src/monitor.ts` | Runs the tests you start, the automatic ones, and the clean-up |
-| `src/settings.ts` | Models, intervals and keeping time that you choose on the page |
+| `src/settings.ts` | What you choose on the page: models, intervals, keeping time, tests and the comparison |
 | `src/view.ts` | Joins everything known about a model |
+| `src/compare.ts` | Works out the charts of the Compare page for one period |
 | `src/rules.ts` | Turns it into verdicts with reasons |
 | `src/snippets.ts` | Example code for a model |
 | `src/server.ts` | Page and JSON API for this computer |
@@ -50,11 +52,12 @@ NIM API ── tests ── probes ──┘       │
 - **Fixed distance between requests.** Bursts are not possible, because the limit belongs to the whole account. The distance is a little longer than the limit needs, and a request that would leave too late takes a new place, so no 60 seconds hold more than 39 requests.
 - **No packages at run time.** Node.js runs TypeScript directly and includes SQLite, so there is no build step and little that can become outdated.
 - **The English text is the key.** The code stays readable, and a text without a translation would show in English. `npm test` reads the code and fails when a text has no Chinese version. The server writes English only; the page recognises its sentences and translates them, and leaves what NVIDIA wrote as it is.
-- **No test without a person.** Tests spend your quota, so nothing runs until you press a button, and automatic tests are off after every start. The chosen models and intervals are remembered, the running state is not.
+- **No test without a person.** Tests spend your quota, so nothing runs until you press a button, and automatic tests are off after every start. What you choose is remembered, the running state is not.
 - **A click is not a sample.** Results of the Test button are stored under their own name and never enter the uptime.
 - **Places of their own.** A silent model blocks its place for a minute. Tests that you start have eight places and automatic ones four, so neither waits for the other.
 - **Stop means stop.** Waiting tests are dropped, and a running one ends before its next request. A stopped test stays due.
 - **Only this computer.** Tests spend your quota. The server therefore refuses other host names, other websites and plain forms, and nothing that sends a request can be started by a plain link.
+- **A key goes in, never out.** A key saved on the page is checked with its provider first, then kept in a file that only your user account can open. The page learns where a key is set, not the key, and it is not in the history file.
 - **Outside text stays text.** Names and addresses from the sources may only contain harmless characters, and everything in an example is quoted, because people paste it into a shell.
 
 ## Data

@@ -11,6 +11,12 @@ export const INTERVALS = {
 } as const;
 export type AutoTest = keyof typeof INTERVALS;
 export const KEEP_DAYS = [1, 3, 7, 14, 30] as const;
+/** The periods the Compare page can show, in hours. */
+export const COMPARE_HOURS = [3, 6, 12, 24, 168] as const;
+export const MAX_COMPARED = 12;
+/** The tests that can be ticked for a run over many models, and the requests each one takes per model. */
+export const RUN_TESTS = { quick: 1, agent: 22, capability: 7, context: 6 } as const;
+export type RunTest = keyof typeof RUN_TESTS;
 
 export interface Settings {
   /** Models that are tested automatically. */
@@ -18,9 +24,14 @@ export interface Settings {
   every: Record<AutoTest, number>;
   /** Results older than this are deleted, and no figure uses them. */
   keepDays: number;
+  /** Models ticked for the Compare page, and the period it shows. */
+  compare: string[];
+  compareHours: number;
+  /** What a run over many models consists of. */
+  tests: RunTest[];
 }
 
-const DEFAULTS: Settings = { watch: [], every: { availability: 30, tools: 1440, capabilities: 10_080 }, keepDays: 14 };
+const DEFAULTS: Settings = { watch: [], every: { availability: 30, tools: 1440, capabilities: 10_080 }, keepDays: 14, compare: [], compareHours: 24, tests: ["quick"] };
 
 /** Unknown or outdated values fall back to the default, so an old file never stops the app. */
 export function readSettings(store: Store): Settings {
@@ -31,14 +42,20 @@ export function readSettings(store: Store): Settings {
     if (minutes !== undefined && (INTERVALS[name] as readonly number[]).includes(minutes)) every[name] = minutes;
   }
   const keepDays = (KEEP_DAYS as readonly number[]).includes(saved.keepDays as number) ? saved.keepDays as number : DEFAULTS.keepDays;
-  return { watch: Array.isArray(saved.watch) ? saved.watch.filter((id) => typeof id === "string") : [], every, keepDays };
+  const names = (list: unknown) => (Array.isArray(list) ? list.filter((id) => typeof id === "string") : []);
+  const tests = names(saved.tests).filter((name): name is RunTest => Object.hasOwn(RUN_TESTS, name));
+  return {
+    watch: names(saved.watch), every, keepDays, compare: names(saved.compare).slice(0, MAX_COMPARED),
+    compareHours: (COMPARE_HOURS as readonly number[]).includes(saved.compareHours as number) ? saved.compareHours as number : DEFAULTS.compareHours,
+    tests: tests.length ? tests : DEFAULTS.tests
+  };
 }
 
 /**
  * Checks a change from the page and saves it. The error text is shown to the user.
- * `testable` names the models that can be tested automatically; the caller works them out.
+ * `testable` names the models that can be tested automatically, `known` all models; the caller works them out.
  */
-export function changeSettings(store: Store, change: Record<string, unknown>, testable: ReadonlySet<string>): Settings {
+export function changeSettings(store: Store, change: Record<string, unknown>, testable: ReadonlySet<string>, known: ReadonlySet<string> = testable): Settings {
   const next = readSettings(store);
   if (change.watch !== undefined) {
     if (!Array.isArray(change.watch) || !change.watch.every((id) => testable.has(id))) throw new Error("watch must be a list of models that can be tested automatically");
@@ -54,6 +71,19 @@ export function changeSettings(store: Store, change: Record<string, unknown>, te
   if (change.keepDays !== undefined) {
     if (!(KEEP_DAYS as readonly unknown[]).includes(change.keepDays)) throw new Error(`keepDays must be one of ${KEEP_DAYS.join(", ")}`);
     next.keepDays = change.keepDays as number;
+  }
+  if (change.compare !== undefined) {
+    if (!Array.isArray(change.compare) || !change.compare.every((id) => known.has(id))) throw new Error("compare must be a list of models");
+    next.compare = [...new Set(change.compare as string[])];
+    if (next.compare.length > MAX_COMPARED) throw new Error(`at most ${MAX_COMPARED} models can be compared`);
+  }
+  if (change.compareHours !== undefined) {
+    if (!(COMPARE_HOURS as readonly unknown[]).includes(change.compareHours)) throw new Error(`compareHours must be one of ${COMPARE_HOURS.join(", ")}`);
+    next.compareHours = change.compareHours as number;
+  }
+  if (change.tests !== undefined) {
+    if (!Array.isArray(change.tests) || change.tests.length === 0 || !change.tests.every((name) => Object.hasOwn(RUN_TESTS, name))) throw new Error(`tests must name at least one of ${Object.keys(RUN_TESTS).join(", ")}`);
+    next.tests = (Object.keys(RUN_TESTS) as RunTest[]).filter((name) => (change.tests as unknown[]).includes(name));
   }
   store.saveSetting("settings", next);
   return next;

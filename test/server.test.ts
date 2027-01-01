@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
 import { test } from "node:test";
 import { loadConfig } from "../src/config.ts";
 import { Store } from "../src/db.ts";
+import { Keys } from "../src/keys.ts";
 import { Limiter } from "../src/limiter.ts";
 import { Monitor } from "../src/monitor.ts";
 import { NimClient } from "../src/nim.ts";
@@ -14,29 +18,35 @@ import { fail, fakeNim, good } from "./fake.ts";
 import type { Behaviour, Fake } from "./fake.ts";
 import { sse, delta } from "./fake.ts";
 
-interface Running { port: number; monitor: Monitor; store: Store; fake: Fake }
+interface Running { port: number; monitor: Monitor; store: Store; fake: Fake; keyFile: string }
 
-async function run(work: (r: Running) => Promise<void>, { key = "k", models = { "x/chat": good } as Record<string, Behaviour> } = {}): Promise<void> {
+async function run(work: (r: Running) => Promise<void>, { key = "k", models = { "x/chat": good } as Record<string, Behaviour>, files = {} as Record<string, unknown>, env = {} as Record<string, string> } = {}): Promise<void> {
   const fake = await fakeNim(models, {
-    "/models-dev": { nvidia: { models: { "x/chat": { tool_call: true, limit: { context: 131_072 }, modalities: { input: ["text"] } } } } }
+    "/models-dev": { nvidia: { models: { "x/chat": { tool_call: true, limit: { context: 131_072 }, modalities: { input: ["text"] } } } } },
+    ...files
   });
   const config = loadConfig({
     NVIDIA_API_KEY: key, NIM_API_BASE: `${fake.base}/v1`, NIM_SITE_BASE: fake.base, NVCF_BASE: `${fake.base}/nvcf`,
-    NGC_BASE: `${fake.base}/ngc`, MODELS_DEV_URL: `${fake.base}/models-dev`, EPOCH_URL: `${fake.base}/scores`
+    NGC_BASE: `${fake.base}/ngc`, MODELS_DEV_URL: `${fake.base}/models-dev`, EPOCH_URL: `${fake.base}/scores`,
+    ARTIFICIAL_ANALYSIS_BASE: `${fake.base}/aa`, ...env
   });
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "nim-keys-"));
+  const keyFile = path.join(folder, "keys.json");
+  const keys = new Keys(config, keyFile);
   const store = new Store(":memory:");
-  const client = new NimClient({ ...config, baseUrl: config.nimBase, limiter: new Limiter(60_000), backoff429Ms: 5 });
+  const client = new NimClient({ ...config, apiKey: () => config.apiKey, baseUrl: config.nimBase, limiter: new Limiter(60_000), backoff429Ms: 5 });
   const monitor = new Monitor(store, client, config);
-  const server = createServer({ store, monitor, client, config, rules: loadRules() });
+  const server = createServer({ store, monitor, client, config, rules: loadRules(), keys });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   try {
-    await work({ port: (server.address() as AddressInfo).port, monitor, store, fake });
+    await work({ port: (server.address() as AddressInfo).port, monitor, store, fake, keyFile });
   } finally {
     await monitor.whenIdle();
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
     store.close();
     await fake.close();
+    fs.rmSync(folder, { recursive: true });
   }
 }
 
@@ -184,16 +194,20 @@ test("Stop drops waiting tests and ends a running one before its next request", 
 
 test("the choices are checked and remembered, but not that tests were running", () => run(async ({ port, monitor, store }) => {
   await monitor.tick();
-  for (const wrong of [{ watch: ["x/none"] }, { watch: "x/chat" }, { every: { availability: 7 } }, { every: { sleep: 5 } }, { keepDays: 2 }]) {
+  for (const wrong of [{ watch: ["x/none"] }, { watch: "x/chat" }, { every: { availability: 7 } }, { every: { sleep: 5 } }, { keepDays: 2 },
+    { compare: ["x/none"] }, { compare: "x/chat" }, { compareHours: 5 }, { tests: [] }, { tests: ["toString"] }]) {
     assert.equal((await post(port, "/api/settings", wrong)).status, 400, JSON.stringify(wrong));
   }
-  assert.deepEqual(readSettings(store), { watch: [], every: { availability: 30, tools: 1440, capabilities: 10_080 }, keepDays: 14 });
+  const first = { compare: [], compareHours: 24, tests: ["quick"] };
+  assert.deepEqual(readSettings(store), { watch: [], every: { availability: 30, tools: 1440, capabilities: 10_080 }, keepDays: 14, ...first });
   const often = await post(port, "/api/settings", { every: { tools: 180, capabilities: 1440 } });
   assert.deepEqual([often.json.settings.every.tools, often.json.settings.every.capabilities], [180, 1440]);
   const { json } = await post(port, "/api/settings", { watch: ["x/chat"], every: { availability: 5, tools: 1440, capabilities: 10_080 }, keepDays: 30 });
-  assert.deepEqual(json.settings, { watch: ["x/chat"], every: { availability: 5, tools: 1440, capabilities: 10_080 }, keepDays: 30 });
+  assert.deepEqual(json.settings, { watch: ["x/chat"], every: { availability: 5, tools: 1440, capabilities: 10_080 }, keepDays: 30, ...first });
+  const seen = (await post(port, "/api/settings", { compare: ["x/chat", "x/chat"], compareHours: 168, tests: ["context", "quick"] })).json.settings;
+  assert.deepEqual([seen.compare, seen.compareHours, seen.tests, seen.watch], [["x/chat"], 168, ["quick", "context"], ["x/chat"]]);
   assert.equal(json.requestsPerDay, 288 + 22 + 2);
-  assert.deepEqual(readSettings(store), json.settings);
+  assert.deepEqual(readSettings(store), seen);
   monitor.setAutomatic(true);
   await monitor.whenIdle();
   monitor.close();
@@ -304,3 +318,129 @@ test("the table judges every kind of model for one purpose", () => run(async ({ 
   const agent = (await request(port, "/api/table?purpose=coding-agent")).json;
   assert.ok(agent[0].reasons.some((r: { text: string }) => r.text.startsWith("Multi-step")));
 }));
+
+test("a run skips tests a model cannot take and names the models that passed all of them", () => run(async ({ port, monitor, store }) => {
+  await monitor.tick();
+  assert.equal((await request(port, "/api/status")).json.run, null);
+  for (const wrong of [{ suites: [] }, { suites: ["heartbeat"] }, { suites: "quick" }]) assert.equal((await post(port, "/api/test", { models: ["x/chat"], ...wrong })).status, 400);
+  const names = (store.models().filter((m) => m.listed)).map((m) => m.id).filter((id) => id !== "x/none");
+  const { json: jobs } = await post(port, "/api/test", { models: names, suites: ["quick", "agent", "capability", "context"] });
+  assert.ok(jobs.every((j: { modelId: string; suite: string }) => j.suite === "quick" || ["x/chat", "x/silent", "x/clumsy"].includes(j.modelId)));
+  assert.equal((await request(port, "/api/status")).json.run.open, jobs.length);
+  await monitor.whenIdle();
+  const { run: done } = (await request(port, "/api/status")).json;
+  assert.deepEqual([done.total, done.open, done.passed], [jobs.length, 0, ["x/chat"]]);
+  // A single test belongs to no run.
+  await post(port, "/api/test", { models: ["x/silent"], suite: "quick" });
+  await monitor.whenIdle();
+  assert.deepEqual((await request(port, "/api/status")).json.run, done);
+}, { models: {
+  "x/chat": good,
+  "x/silent": (_, response) => fail(response, 500, "down"),
+  // Answers, but never calls a tool.
+  "x/clumsy": (body, response, count) => (body.tools ? sse(response, [delta({ content: "I cannot." }), delta({}, "stop")]) : good(body, response, count))
+} }));
+
+test("a run remembers every result, however many tests it has", () => {
+  const store = new Store(":memory:");
+  const config = loadConfig({ NVIDIA_API_KEY: "" });
+  const monitor = new Monitor(store, new NimClient({ ...config, baseUrl: config.nimBase, limiter: new Limiter(39) }), config);
+  const jobs = monitor.addRun(Array.from({ length: 300 }, (_, i) => ({ modelId: `x/m${i}`, suite: "quick" as const })));
+  for (const job of jobs) Object.assign(job, { state: "done", finishedAt: "2026-12-31T00:00:00Z", passed: true });
+  monitor.add("x/other", "quick", true);
+  assert.ok(monitor.jobs().length < 300);
+  assert.equal(monitor.run()!.passed.length, 300);
+  monitor.close();
+  store.close();
+});
+
+const GOOD_KEY = "nvapi-good-0123456789";
+const LIMITED_KEY = "nvapi-limited-0123456789";
+const AA_KEY = "aa-good-0123456789";
+/** Providers that look at the key. The limited key may call models but not read the list. */
+const guarded = {
+  models: {
+    "x/chat": (body, response, count) => {
+      const key = response.req.headers.authorization;
+      if (key !== `Bearer ${GOOD_KEY}` && key !== `Bearer ${LIMITED_KEY}`) return fail(response, 403, "Authorization failed");
+      return good(body, response, count);
+    }
+  } as Record<string, Behaviour>,
+  files: {
+    "/nvcf/nvcf/functions": (request: http.IncomingMessage, response: http.ServerResponse) =>
+      (request.headers.authorization === `Bearer ${GOOD_KEY}` ? response.end(JSON.stringify({ functions: [{ name: "chat", status: "ACTIVE" }] })) : fail(response, 403, "Authorization failed")),
+    "/aa/language/models/free": (request: http.IncomingMessage, response: http.ServerResponse) =>
+      (request.headers["x-api-key"] === AA_KEY ? response.end(JSON.stringify({ data: [{ name: "Chat (high)", evaluations: { artificial_analysis_intelligence_index: 41 } }] })) : fail(response, 401, "Invalid API key."))
+  }
+};
+
+test("a key from the page is checked, used at once, kept in a private file and never shown", () => run(async ({ port, monitor, store, keyFile }) => {
+  await monitor.refresh();
+  assert.equal((await post(port, "/api/test", { models: ["x/chat"], suite: "quick" })).status, 409);
+  const refused = await post(port, "/api/keys", { name: "nvidia", key: "nvapi-wrong-0123456789" });
+  assert.deepEqual([refused.status, refused.json.error], [422, "the provider refuses this key, so it was not saved"]);
+  assert.equal(fs.existsSync(keyFile), false);
+
+  const saved = await post(port, "/api/keys", { name: "nvidia", key: `  ${GOOD_KEY}\n` });
+  assert.deepEqual([saved.status, saved.json.keySet, saved.json.keys], [200, true, { nvidia: "page", artificialAnalysis: null }]);
+  assert.equal(fs.statSync(keyFile).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(fs.readFileSync(keyFile, "utf8")), { nvidia: GOOD_KEY });
+  await post(port, "/api/test", { models: ["x/chat"], suite: "quick" });
+  await monitor.whenIdle();
+  await monitor.refresh();
+  const [model] = (await request(port, "/api/models")).json;
+  assert.deepEqual([model.stats.now.outcome, model.runtimeStatus], ["ok", "ACTIVE"]);
+
+  assert.equal((await post(port, "/api/keys", { name: "artificialAnalysis", key: "aa-wrong-0123456789" })).status, 422);
+  assert.equal((await post(port, "/api/keys", { name: "artificialAnalysis", key: AA_KEY })).status, 200);
+  for (let i = 0; i < 50 && !(await request(port, "/api/models")).json[0].artificialAnalysis; i += 1) await new Promise((r) => setTimeout(r, 20));
+  assert.equal((await request(port, "/api/models")).json[0].artificialAnalysis.value, 41);
+
+  for (const at of ["/api/status", "/api/models", "/api/model?id=x/chat", "/api/plan", "/api/changes", "/api/compare"]) {
+    assert.doesNotMatch(JSON.stringify((await request(port, at)).json), /good-0123456789/, at);
+  }
+  assert.doesNotMatch(JSON.stringify([store.facts(), store.probes(), store.sourceRuns(), readSettings(store)]), /good-0123456789/);
+
+  monitor.setAutomatic(true);
+  assert.deepEqual((await post(port, "/api/keys/remove", { name: "artificialAnalysis" })).json.keys, { nvidia: "page", artificialAnalysis: null });
+  const without = await post(port, "/api/keys/remove", { name: "nvidia" });
+  assert.deepEqual([without.json.keySet, without.json.automatic], [false, false]);
+  assert.equal(fs.existsSync(keyFile), false);
+  for (let i = 0; i < 50 && store.sourceRuns().some((s) => s.source === "artificial-analysis" || s.source === "nvidia-status"); i += 1) await new Promise((r) => setTimeout(r, 20));
+  const [after] = (await request(port, "/api/models")).json;
+  assert.deepEqual([after.artificialAnalysis, after.runtimeStatus], [null, null]);
+}, { key: "", ...guarded }));
+
+test("a key that may only call models is accepted too", () => run(async ({ port, monitor }) => {
+  await monitor.refresh();
+  assert.equal((await post(port, "/api/keys", { name: "nvidia", key: LIMITED_KEY })).status, 200);
+  await monitor.refresh();
+}, { key: "", ...guarded }));
+
+test("a key is refused when it is no key, cannot be checked, or comes from elsewhere", () => run(async ({ port, keyFile }) => {
+  for (const wrong of [{ name: "nvidia", key: "" }, { name: "nvidia", key: "short" }, { name: "nvidia", key: "nvapi-two lines\r\nX: 1" }, { name: "nvidia", key: 7 }, { name: "toString", key: GOOD_KEY }, { key: GOOD_KEY }]) {
+    assert.equal((await post(port, "/api/keys", wrong)).status, 400, JSON.stringify(wrong));
+  }
+  assert.equal((await post(port, "/api/keys", { name: "artificialAnalysis", key: AA_KEY })).status, 502);
+  assert.equal((await post(port, "/api/keys", { name: "nvidia", key: GOOD_KEY }, { Origin: "https://evil.example" })).status, 403);
+  assert.equal((await post(port, "/api/keys/remove", { name: "nvidia" }, { Origin: "https://evil.example" })).status, 403);
+  assert.equal((await request(port, "/api/keys")).status, 404);
+  assert.equal(fs.existsSync(keyFile), false);
+}, { key: "", files: { "/aa/language/models/free": (_: http.IncomingMessage, response: http.ServerResponse) => { response.writeHead(302, { Location: "/stolen" }); response.end(); } } }));
+
+test("a saved key goes before the environment, and removing it brings that one back", () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "nim-keys-"));
+  const file = path.join(folder, "keys.json");
+  const fresh = () => { const config = loadConfig({ NVIDIA_API_KEY: "from-environment" }); return { config, keys: new Keys(config, file) }; };
+  const first = fresh();
+  assert.deepEqual([first.config.apiKey, first.keys.state().nvidia], ["from-environment", "environment"]);
+  first.keys.save("nvidia", GOOD_KEY);
+  fs.chmodSync(file, 0o644);
+  const second = fresh();
+  assert.deepEqual([second.config.apiKey, second.keys.state().nvidia, fs.statSync(file).mode & 0o777], [GOOD_KEY, "page", 0o600]);
+  second.keys.remove("nvidia");
+  assert.deepEqual([second.config.apiKey, second.keys.state().nvidia, fs.existsSync(file)], ["from-environment", "environment", false]);
+  fs.writeFileSync(file, "{ damaged");
+  assert.equal(fresh().config.apiKey, "from-environment");
+  fs.rmSync(folder, { recursive: true });
+});

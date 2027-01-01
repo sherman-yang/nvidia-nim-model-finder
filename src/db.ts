@@ -367,6 +367,14 @@ export class Store implements Pace {
     }));
   }
 
+  /** Drops everything a source has said, once it can no longer be read. */
+  forgetSource(source: Source): void {
+    this.transaction(() => {
+      this.#db.prepare("DELETE FROM facts WHERE source = ?").run(source);
+      this.#db.prepare("DELETE FROM source_runs WHERE source = ?").run(source);
+    });
+  }
+
   noteSourceRun(run: SourceRun): void {
     this.#db
       .prepare(`INSERT INTO source_runs VALUES (?, ?, ?, ?, ?, ?)

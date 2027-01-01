@@ -5,11 +5,13 @@ import type { Probe, Store } from "./db.ts";
 import { shorten } from "./errors.ts";
 import { Stopped } from "./nim.ts";
 import type { NimClient } from "./nim.ts";
-import { addressTest, agentSuite, capabilitySuite, contextSuite, embeddingHeartbeat, heartbeat, quickTest } from "./probes.ts";
+import { addressTest, agentSuite, capabilitySuite, contextSuite, embeddingHeartbeat, heartbeat, INCONCLUSIVE, quickTest, TOOL_TASKS } from "./probes.ts";
+import { loadRules } from "./rules.ts";
+import type { Rules } from "./rules.ts";
 import { changeSettings, readSettings } from "./settings.ts";
 import { refresh } from "./sources.ts";
 import type { RefreshResult } from "./sources.ts";
-import { allViews, DAY } from "./view.ts";
+import { allViews, DAY, isCheck, MULTI_STEP_TASKS, taskRate } from "./view.ts";
 import type { ModelView } from "./view.ts";
 
 export type Suite = Probe["suite"];
@@ -38,6 +40,16 @@ export interface Job {
   startedAt: string | null;
   finishedAt: string | null;
   summary: string;
+  /** Whether the model did what the test asks for. False until the test has ended. */
+  passed: boolean;
+}
+
+/** One press of "Test these": it may cover more jobs than the list of finished ones keeps. */
+export interface Run {
+  total: number;
+  open: number;
+  /** Models that passed every test of the run. */
+  passed: string[];
 }
 
 /** A silent model blocks its place for a minute, so tests that a person waits for have places of their own. */
@@ -53,7 +65,9 @@ export class Monitor {
   readonly #store: Store;
   readonly #client: NimClient;
   readonly #config: Config;
+  readonly #rules: Rules;
   #jobs: Job[] = [];
+  #lastRun: Job[] = [];
   #nextId = 1;
   #timer: NodeJS.Timeout | null = null;
   #automatic = false;
@@ -61,10 +75,11 @@ export class Monitor {
   #refreshing: Promise<RefreshResult[]> | null = null;
   #idle: Array<() => void> = [];
 
-  constructor(store: Store, client: NimClient, config: Config) {
+  constructor(store: Store, client: NimClient, config: Config, rules = loadRules()) {
     this.#store = store;
     this.#client = client;
     this.#config = config;
+    this.#rules = rules;
   }
 
   /** True while automatic tests are switched on. */
@@ -74,6 +89,14 @@ export class Monitor {
 
   get refreshing(): boolean {
     return this.#refreshing !== null;
+  }
+
+  /** When the next availability check is due, or null while none is planned. */
+  nextCheckAt(): string | null {
+    const { watch, every } = readSettings(this.#store);
+    if (!this.#automatic || every.availability === 0) return null;
+    const due = watch.map((id) => this.#store.lastRunAt(id, "heartbeat")).filter((at) => at !== null).map((at) => Date.parse(at) + every.availability * MINUTE);
+    return due.length ? new Date(Math.min(...due)).toISOString() : null;
   }
 
   /** Newest first; finished jobs are kept for a while so that a page can show the result. */
@@ -126,11 +149,30 @@ export class Monitor {
       this.#pump();
       return open;
     }
-    const job: Job = { id: this.#nextId++, modelId, suite, manual, state: "waiting", startedAt: null, finishedAt: null, summary: "" };
+    const job: Job = { id: this.#nextId++, modelId, suite, manual, state: "waiting", startedAt: null, finishedAt: null, summary: "", passed: false };
     this.#jobs.push(job);
     this.#jobs = [...this.#jobs.filter((j) => j.finishedAt).slice(-200), ...this.#jobs.filter((j) => !j.finishedAt)];
     this.#pump();
     return job;
+  }
+
+  /** Starts tests that belong together. What is started while they still run joins them. */
+  addRun(tests: Array<{ modelId: string; suite: Suite }>): Job[] {
+    const jobs = tests.map(({ modelId, suite }) => this.add(modelId, suite, true));
+    const earlier = this.#lastRun.some((j) => !j.finishedAt) ? this.#lastRun : [];
+    this.#lastRun = [...new Set([...earlier, ...jobs])];
+    return jobs;
+  }
+
+  /** The newest run since the start of the app. */
+  run(): Run | null {
+    if (this.#lastRun.length === 0) return null;
+    const failed = new Set(this.#lastRun.filter((j) => !j.passed).map((j) => j.modelId));
+    return {
+      total: this.#lastRun.length,
+      open: this.#lastRun.filter((j) => !j.finishedAt).length,
+      passed: [...new Set(this.#lastRun.map((j) => j.modelId))].filter((id) => !failed.has(id))
+    };
   }
 
   /** Resolves when no job is waiting or running. */
@@ -160,7 +202,11 @@ export class Monitor {
   cleanUp(now = Date.now()): { results: number; models: string[] } {
     this.#cleanedAt = now;
     const before = (ms: number) => new Date(now - ms).toISOString();
-    return this.#store.cleanUp(before(readSettings(this.#store).keepDays * DAY), before(KEEP_REMOVED_MS));
+    const { keepDays, compare } = readSettings(this.#store);
+    const done = this.#store.cleanUp(before(keepDays * DAY), before(KEEP_REMOVED_MS));
+    const left = new Set(this.#store.models().map((m) => m.id));
+    if (compare.some((id) => !left.has(id))) changeSettings(this.#store, { compare: compare.filter((id) => left.has(id)) }, left);
+    return done;
   }
 
   #queueDue(now: number): void {
@@ -217,13 +263,26 @@ export class Monitor {
       const model = allViews(this.#store).find((m) => m.id === job.modelId);
       if (!model) throw new Error("unknown model");
       const summary = await this.#test(model, job);
-      if (isOpen(job)) Object.assign(job, { state: "done", summary });
+      if (isOpen(job)) Object.assign(job, { state: "done", summary, passed: this.#passed(job, summary) });
     } catch (error) {
       if (!(error instanceof Stopped) && isOpen(job)) Object.assign(job, { state: "failed", summary: shorten((error as Error).message) });
     }
     // A stopped test was not finished, so it stays due.
     if ((job.state as Job["state"]) !== "stopped") this.#store.noteRun(job.modelId, job.suite, job.startedAt);
     job.finishedAt = new Date().toISOString();
+  }
+
+  /** Judges only what this job has stored. */
+  #passed({ modelId, suite, startedAt }: Job, summary: string): boolean {
+    const since = startedAt!;
+    const probes = this.#store.probes({ modelId, suite, since });
+    const limit = this.#rules.thresholds;
+    switch (suite) {
+      case "agent": return (taskRate(probes, TOOL_TASKS).rate ?? 0) >= limit.tools.usable && (taskRate(probes, MULTI_STEP_TASKS).rate ?? 0) >= limit.multiStep.usable;
+      case "capability": return summary !== INCONCLUSIVE;
+      case "context": return this.#store.measurements(modelId).some((m) => (m.field === "context" || m.field === "contextAtLeast") && m.measuredAt >= since);
+      default: return probes.filter(isCheck).at(-1)?.outcome === "ok";
+    }
   }
 
   #test(model: ModelView, { suite, ...job }: Job): Promise<string> {

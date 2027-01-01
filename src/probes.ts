@@ -312,6 +312,9 @@ function fitsReport(text: string): boolean {
   }
 }
 
+/** What the capabilities test reports when it learned nothing. */
+export const INCONCLUSIVE = "nothing conclusive";
+
 export async function capabilitySuite(t: Tester, modelId: string, { images, tools }: { images: boolean; tools: boolean }): Promise<string> {
   const done: string[] = [];
   const say = (field: string, value: unknown, detail: string) => {
@@ -382,7 +385,7 @@ export async function capabilitySuite(t: Tester, modelId: string, { images, tool
     }
     if (answered === 3) say("reasoning", "not seen", "no reasoning in three different requests");
   }
-  return done.join(", ") || "nothing conclusive";
+  return done.join(", ") || INCONCLUSIVE;
 }
 
 // ---------- Deployed context window ----------

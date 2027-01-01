@@ -92,6 +92,12 @@ These limits are our choice, not a standard. They are in [rules/presets.json](ru
 
 The backups come from other publishers if possible, because models of one publisher are more likely to share a problem. That is an assumption, not a measurement.
 
+## What the Compare page shows
+
+The success rate and the status over time count the automatic checks of the chosen period, without problems of our own quota, key or connection. Duration, first token and tokens per second are averages of every successful check in that period, including those you started yourself. The intelligence score and the context window do not depend on the period.
+
+A model **succeeded** in a run of "Test these" when it passed every ticked test that it can take. Quick test: it answered. Tool calling: its tool calls and multi-step tasks in this run are at least usable. Capabilities: the test learned something. Context window: a size was measured, or a lower limit for it.
+
 ## How many requests this takes
 
 | Test | Requests per model |

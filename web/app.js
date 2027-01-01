@@ -50,7 +50,7 @@ languageButton.onclick = () => {
 };
 for (const a of document.querySelectorAll("nav a")) a.textContent = t(a.textContent);
 document.querySelector("nav").setAttribute("aria-label", t`Pages`);
-$("credits").append(...rich`Unofficial, not affiliated with NVIDIA. Model list and cards: ${h("a", { href: "https://build.nvidia.com/models" }, "build.nvidia.com")}. Intelligence scores: ${h("a", { href: "https://epoch.ai/eci" }, t`Epoch Capabilities Index`)} by Epoch AI, ${h("a", { href: "https://creativecommons.org/licenses/by/4.0/" }, "CC BY 4.0")}. Model data: NVIDIA and ${h("a", { href: "https://models.dev" }, "models.dev")}.`);
+$("credits").append(...rich`Unofficial, not affiliated with NVIDIA. Model list and cards: ${h("a", { href: "https://build.nvidia.com/models" }, "build.nvidia.com")}. Intelligence scores: ${h("a", { href: "https://epoch.ai/eci" }, t`Epoch Capabilities Index`)} by Epoch AI, ${h("a", { href: "https://creativecommons.org/licenses/by/4.0/" }, "CC BY 4.0")}, and ${h("a", { href: "https://artificialanalysis.ai/" }, "Artificial Analysis")} with your own key. Model data: NVIDIA and ${h("a", { href: "https://models.dev" }, "models.dev")}.`);
 
 // ---------- Light and dark ----------
 
@@ -64,6 +64,63 @@ function setTheme(name) {
 }
 setTheme(localStorage.getItem("theme") === "light" ? "light" : "dark");
 themeButton.onclick = () => setTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
+
+// ---------- Keys ----------
+
+const KEY_KINDS = [
+  ["nvidia", "NVIDIA", "NVIDIA_API_KEY", "https://build.nvidia.com/settings/api-keys", t`Needed to test models.`],
+  ["artificialAnalysis", "Artificial Analysis", "ARTIFICIAL_ANALYSIS_API_KEY", "https://artificialanalysis.ai/data-api", t`Optional. Fills the column “AA score”. Free for internal use, not for republishing.`]
+];
+const keysDialog = $("keysDialog");
+$("keys").textContent = t`Keys`;
+$("keys").onclick = () => openKeys();
+
+/** A key goes from its field to the app and never comes back: the page only learns where it is set. */
+function openKeys() {
+  const close = h("button", { type: "button", onclick: () => keysDialog.close() }, t`Close`);
+  keysDialog.replaceChildren(h("h2", { id: "keysTitle" }, t`Keys`), ...KEY_KINDS.map(keySection),
+    h("p", { className: "hint" }, rich`Keys saved here are kept as plain text in ${h("code", {}, "data/keys.json")}, a file only your user account can open. Each key is sent only to its own provider.`),
+    h("div", { className: "row end" }, close));
+  if (!keysDialog.open) keysDialog.showModal();
+}
+
+function keySection([name, provider, variable, url, purpose]) {
+  const state = h("span", { className: "pill" });
+  const message = h("p", { className: "problem", role: "alert" });
+  const field = h("input", {
+    type: "password", autocomplete: "off", spellcheck: false, placeholder: t`Paste the key`, "aria-label": t`${provider} key`,
+    oninput: () => { save.disabled = field.value.trim() === ""; }, onkeydown: (e) => { if (e.key === "Enter" && !save.disabled) save.click(); }
+  });
+  const save = h("button", { type: "button", className: "main", disabled: true, onclick: () => send("keys", { name, key: field.value }, t`Checking…`) }, t`Save`);
+  const remove = h("button", { type: "button", onclick: () => send("keys/remove", { name }, t`Save`) }, t`Remove`);
+
+  const show = () => {
+    const from = status?.keys[name] ?? null;
+    state.className = `pill ${from ? "good" : ""}`;
+    state.textContent = from === "page" ? t`Saved on this page` : from === "environment" ? t`Set by ${variable}` : t`Not set`;
+    remove.hidden = from !== "page";
+  };
+  async function send(path, body, busy) {
+    message.textContent = "";
+    for (const el of [field, save, remove]) el.disabled = true;
+    save.textContent = busy;
+    try {
+      status = await api(path, body);
+      field.value = "";
+      void poll();
+    } catch (error) {
+      message.textContent = fromServer(error.message);
+    } finally {
+      for (const el of [field, remove]) el.disabled = false;
+      save.disabled = field.value.trim() === "";
+      save.textContent = t`Save`;
+      show();
+    }
+  }
+  show();
+  return h("section", {}, h("div", { className: "row" }, h("h3", {}, provider), state, h("span", { className: "gap" }), h("a", { href: url, target: "_blank", rel: "noreferrer" }, t`Get a key`)),
+    h("p", { className: "soft small" }, purpose), h("div", { className: "row entry" }, field, save, remove), message);
+}
 
 // ---------- Words and numbers ----------
 
@@ -153,6 +210,13 @@ function scoreCell(m, low, high) {
     ? [h("b", {}, m.intelligence.value.toFixed(1)), meter(high > low ? 0.08 + 0.92 * (m.intelligence.value - low) / (high - low) : 1)]
     : h("span", { className: "soft" }, t`no score`));
 }
+/** Artificial Analysis rates on its own scale, which ends at 100. It answers only with a key of the user. */
+function secondScoreCell(m) {
+  const connected = Boolean(status?.keys.artificialAnalysis);
+  return h("td", { className: "num" }, m.artificialAnalysis
+    ? [h("b", {}, m.artificialAnalysis.value.toFixed(1)), meter(m.artificialAnalysis.value / 100)]
+    : h("span", { className: "soft", title: connected ? null : t`Artificial Analysis needs a free key of its own. Add it under “Keys”.` }, connected ? t`no score` : t`no key`));
+}
 const pageHead = (title, ...rest) => h("section", { className: "hero" }, h("h1", {}, title), rest);
 
 // ---------- State and routing ----------
@@ -165,8 +229,18 @@ let drawing = 0;
 /** Set by a page that can show new results without being built again. */
 let refreshPage = null;
 let modelsHash = "#/models";
-const compare = new Set(JSON.parse(sessionStorage.getItem("compare") ?? "[]"));
-const saveCompare = () => sessionStorage.setItem("compare", JSON.stringify([...compare]));
+const MAX_COMPARED = 12;
+/** Ticked for the Compare page. The app keeps the list; while a change is on its way, this copy is the newer one. */
+let compare = new Set();
+let saving = 0;
+async function saveCompare() {
+  saving += 1;
+  try {
+    status.settings = (await api("settings", { compare: [...compare] })).settings;
+  } finally {
+    saving -= 1;
+  }
+}
 
 function route() {
   const [path, query = ""] = location.hash.replace(/^#\/?/, "").split("?");
@@ -256,7 +330,7 @@ const checkOf = (id) => jobsOf(id).find((j) => ["quick", "heartbeat", "address"]
 function testButton(m, message, label = t`Test`) {
   const button = h("button", {
     type: "button", className: "test", "data-key": `test:${m.id}`, "data-label": label, "aria-label": t`Test ${m.id}`,
-    title: status?.keySet ? null : t`Set NVIDIA_API_KEY and start the app again`,
+    title: status?.keySet ? null : t`Add your NVIDIA key under “Keys” first`,
     onclick: (e) => locked(e.currentTarget, () => act(() => api("test", { models: [m.id], suite: "check" }), message))
   });
   showState(button);
@@ -288,7 +362,7 @@ const SELECTS = [
   ["kind", t`Kind`, []], ["topic", t`Topic`, []],
   ["now", t`Right now`, [["", t`Any`], ["ok", t`Answers`], ["no", t`Does not answer`], ["none", t`Not tested`]]],
   ["verdict", t`Verdict`, [["", t`Any`], ["recommended", t`Recommended`], ["usable", t`Usable or better`], ["not-enough-data", t`Not enough data`], ["avoid", t`Avoid`]]],
-  ["score", t`Intelligence, at least`, least([100, 120, 130, 140, 145, 150, 155, 160], String)],
+  ["score", t`Epoch score, at least`, least([100, 120, 130, 140, 145, 150, 155, 160], String)],
   ["context", t`Context, at least`, least([32000, 64000, 128000, 200000, 256000, 500000, 1000000], tokens)],
   ["uptime", t`Uptime, at least`, least([0.8, 0.85, 0.9, 0.95, 0.97, 0.99, 1], share)],
   ["tools", t`Tool calls correct, at least`, least([0.8, 0.9, 0.95, 1], share)],
@@ -319,7 +393,8 @@ const COLUMNS = [
   ["now", t`Right now`, ({ model: { stats: { now } } }) => (!now || OURS.has(now.outcome) ? null : now.outcome === "ok" ? 1 / (1 + shownAs(now.ttftMs ?? 0, 10)) : NOW_RANK[now.outcome] ?? -3)],
   ["where", t`How to call`, (r) => ["none", "address", "embed", "chat"].indexOf(r.model.callStyle)],
   ["verdict", t`Verdict`, (r) => RANKS.indexOf(r.verdict)],
-  ["score", t`Intelligence`, (r) => shownAs(r.model.intelligence?.value, 0.1)],
+  ["score", t`Epoch score`, (r) => shownAs(r.model.intelligence?.value, 0.1)],
+  ["aa", t`AA score`, (r) => shownAs(r.model.artificialAnalysis?.value, 0.1)],
   ["uptime", t`Uptime`, (r) => r.model.stats.uptime.rate],
   ["tools", t`Tool calls`, (r) => r.model.stats.tools.rate],
   ["multi", t`Multi-step`, (r) => r.model.stats.multiStep.rate],
@@ -414,6 +489,8 @@ async function modelsPage({ query }) {
   const figures = h("div", { className: "figures" });
   const progress = h("span", { className: "progress" });
   const testAll = h("button", { type: "button", className: "main", "data-key": "testAll" });
+  const menu = runMenu(message, () => fill());
+  const selectPassed = h("button", { type: "button", "data-key": "selectPassed" });
   const head = h("tr");
   const body = h("tbody");
   const purposes = h("div", { className: "chips purposes", role: "group", "aria-label": t`Purpose` });
@@ -518,12 +595,25 @@ async function modelsPage({ query }) {
     ].filter(Boolean).join(" ");
     gone.replaceChildren(...retiredLine(f.q));
     const all = shown.filter((r) => testable(r.model)).map((r) => r.model);
-    const ids = all.filter((m) => !checkOf(m.id));
-    const requests = ids.reduce((sum, m) => sum + (m.agentCandidate && m.callStyle === "chat" ? 2 : 1), 0);
-    testAll.textContent = all.length > 0 && ids.length === 0 ? t`Testing…` : t`Test these ${ids.length}`;
-    testAll.title = status?.keySet ? t`One request each, plus a tool call where it applies: at most ${requests} requests` : t`Set NVIDIA_API_KEY and start the app again`;
+    const tests = status?.settings.tests ?? ["quick"];
+    const able = all.filter((m) => missingTests(m, tests, true).length > 0);
+    // A model in the middle of its tests is not offered again before the last one has ended.
+    const ids = able.filter((m) => !jobsOf(m.id).some((j) => j.manual) && missingTests(m, tests).length > 0);
+    const requests = ids.reduce((sum, m) => sum + missingTests(m, tests).reduce((n, name) => n + requestsOf(m, name), 0), 0);
+    testAll.textContent = able.length > 0 && ids.length === 0 ? t`Testing…` : t`Test these ${ids.length}`;
+    testAll.title = status?.keySet ? "" : t`Add your NVIDIA key under “Keys” first`;
     testAll.disabled = !status?.keySet || ids.length === 0;
-    testAll.onclick = () => locked(testAll, () => act(() => api("test", { models: ids.map((m) => m.id), suite: "check" }), message));
+    testAll.onclick = () => locked(testAll, () => act(() => api("test", { models: ids.map((m) => m.id), suites: tests }), message));
+    menu.update(tests, ids.length, requests);
+
+    const run = status?.run;
+    const good = (run?.passed ?? []).filter((id) => rows.some((r) => r.model.id === id && autoTestable(r.model)));
+    const fresh = good.filter((id) => !watched(id));
+    selectPassed.textContent = t`Select the ${good.length} that succeeded`;
+    selectPassed.disabled = !run || run.open > 0 || fresh.length === 0;
+    selectPassed.title = !run ? t`Press “Test these” first` : run.open > 0 ? t`The tests are still running` : good.length === 0 ? t`No model passed every test of the last run`
+      : fresh.length === 0 ? t`All of them are picked already` : t`Picks them for automatic tests. Models picked before stay.`;
+    selectPassed.onclick = () => auto.watch([...status.settings.watch, ...fresh]);
 
     const left = (status?.jobs ?? []).filter((j) => j.manual && isOpen(j)).length;
     batch = left === 0 ? 0 : Math.max(batch, left);
@@ -572,30 +662,30 @@ async function modelsPage({ query }) {
       h("td", { className: "why" }, m.callStyle === "chat"
         ? [verdict(r.verdict), limits(r)]
         : [h("span", { className: "soft" }, t`Not rated`), h("small", {}, t`ratings are for models called with messages`)]),
-      scoreCell(m, low, high), rateCell(st.uptime, limit.uptime, limit.minHeartbeats), rateCell(st.tools, limit.tools, limit.minToolTasks), rateCell(st.multiStep, limit.multiStep, limit.minMultiStep),
+      scoreCell(m, low, high), secondScoreCell(m), rateCell(st.uptime, limit.uptime, limit.minHeartbeats), rateCell(st.tools, limit.tools, limit.minToolTasks), rateCell(st.multiStep, limit.multiStep, limit.minMultiStep),
       h("td", { className: "num" }, seconds(st.ttftMs), st.ttftCount > 0 && h("small", {}, `${st.ttftCount} ${st.ttftCount === 1 ? t`answer` : t`answers`}`)),
       h("td", { className: "num" }, st.tokensPerSecond ?? NONE), contextCell(m),
       h("td", { className: "num" }, m.monthlyCalls?.toLocaleString("en-US") ?? NONE),
       h("td", { className: "num" }, m.releaseDate?.slice(0, 10) ?? NONE),
       h("td", { className: "num" }, h("input", {
         type: "checkbox", checked: compare.has(m.id), "data-key": `compare:${m.id}`, "aria-label": t`Compare ${m.id}`, onchange: (e) => {
-          if (e.target.checked && compare.size >= 4) {
+          if (e.target.checked && compare.size >= MAX_COMPARED) {
             e.target.checked = false;
-            message.textContent = t`Four models are the most that can be compared at once.`;
+            message.textContent = t`${MAX_COMPARED} models are the most that can be compared at once.`;
             return;
           }
           if (e.target.checked) compare.add(m.id);
           else compare.delete(m.id);
-          saveCompare();
           showCompare();
+          void act(saveCompare, message);
         }
       })));
   }
 
   const compareLink = h("a", { href: "#/compare" });
   const showCompare = () => {
-    compareLink.hidden = compare.size < 2;
-    compareLink.textContent = t`Compare ${compare.size} models`;
+    compareLink.hidden = compare.size === 0;
+    compareLink.textContent = compare.size === 1 ? t`Compare 1 model` : t`Compare ${compare.size} models`;
   };
 
   const clearSort = h("button", { type: "button", "data-key": "clearSort", onclick: () => change({ sort: [] }) }, t`Clear sorting`);
@@ -616,6 +706,7 @@ async function modelsPage({ query }) {
   refreshPage = async (newResults) => {
     if (newResults) rows = await api(`table?purpose=${encodeURIComponent(f.purpose)}`);
     fill();
+    showCompare();
   };
   modelsHash = filtersToHash(f);
   drawControls();
@@ -625,12 +716,51 @@ async function modelsPage({ query }) {
     h("section", { className: "hero" }, h("h1", { className: "unseen" }, t`Models on NVIDIA NIM`), purposes, h("div", { className: "lead" }, best, figures)),
     h("section", { className: "filterbox", "aria-label": t`Filters` }, controls, active),
     auto.element,
-    h("div", { className: "row bar" }, count, testAll, progress, h("span", { className: "gap" }), compareLink, clearSort, refreshList),
+    h("div", { className: "row bar" }, count, h("span", { className: "joined" }, testAll, menu.element), selectPassed, progress, h("span", { className: "gap" }), compareLink, clearSort, refreshList),
     h("p", { className: "under" }, hidden, " ", message),
     gone,
     h("div", { className: "scroll tall" }, h("table", { className: "models" }, h("thead", {}, head), body)),
     howToRead(rules.thresholds)
   ];
+}
+
+// ---------- A run over many models ----------
+
+const RUN_TESTS = { quick: t`Quick test`, agent: t`Tool calling`, capability: t`Capabilities`, context: t`Context window` };
+
+/** The ticked tests a model can take, without those already waiting or running unless `all` is set. */
+function missingTests(m, tests, all = false) {
+  const possible = m.callStyle === "chat" && m.kind === "chat" ? tests : tests.filter((name) => name === "quick" && testable(m));
+  return all ? possible : possible.filter((name) => !jobsOf(m.id).some((j) => j.suite === (name === "quick" && m.callStyle === "address" ? "address" : name)));
+}
+const requestsOf = (m, name) => status.requests[name] + (name === "quick" && m.callStyle === "chat" && m.agentCandidate ? 1 : 0);
+
+/** What "Test these" does, and what it costs. */
+function runMenu(message, changed) {
+  const cost = h("p", { className: "hint", "aria-live": "polite" });
+  const boxes = Object.entries(RUN_TESTS).map(([name, text]) => h("label", {}, h("input", {
+    type: "checkbox", value: name, "data-key": `run:${name}`, onchange: () => act(async () => {
+      status.settings = { ...status.settings, tests: boxes.map((b) => b.firstChild).filter((b) => b.checked).map((b) => b.value) };
+      changed();
+      status.settings = (await api("settings", { tests: status.settings.tests })).settings;
+    }, message)
+  }), text));
+  const element = h("details", { className: "pick run" }, h("summary", { "aria-label": t`Choose the tests` }, t`Tests`), h("div", {}, boxes, cost));
+  return {
+    element,
+    update(tests, models, requests) {
+      for (const { firstChild: box } of boxes) {
+        box.checked = tests.includes(box.value);
+        // One test has to stay ticked.
+        box.disabled = tests.length === 1 && box.checked;
+      }
+      const minutes = Math.ceil((requests * 61) / status.rpm / 60);
+      cost.textContent = requests === 0 ? t`Nothing to test.` : [
+        t`About ${requests.toLocaleString("en-US")} requests for ${models} models, ${minutes} min or more at ${status.rpm} requests a minute.`,
+        tests.includes("context") && t`A context window can take up to 36 requests.`
+      ].filter(Boolean).join(" ");
+    }
+  };
 }
 
 /** The numbers worth seeing before any filter is touched. */
@@ -640,15 +770,15 @@ function keyFigures(rows) {
   const withChat = answering.filter((m) => m.callStyle === "chat");
   const smartest = withChat.filter((m) => m.intelligence).sort((a, b) => b.intelligence.value - a.intelligence.value)[0];
   const fastest = withChat.filter((m) => m.stats.ttftMs !== null).sort((a, b) => a.stats.ttftMs - b.stats.ttftMs)[0];
-  const card = (label, main, detail, big = true) =>
-    h("div", { className: "figure" }, h("span", { className: "label" }, label), h("b", { className: big ? null : "name" }, main), detail && h("small", {}, detail));
+  const card = (label, main, detail, big = true, id = null) =>
+    h("div", { className: "figure" }, h("span", { className: "label" }, label), h("b", { className: big ? null : "name" }, main), detail && h("small", {}, detail), id && copyButton(t`Copy model ID`, id, true));
   return [
     card(t`Answering now`, String(answering.length), t`${models.filter((m) => m.stats.now).length} checked, the rest not tested`),
     smartest
-      ? card(t`Smartest that answers`, link(smartest, smartest.name), t`${smartest.intelligence.value.toFixed(1)} on the Epoch index`, false)
+      ? card(t`Smartest that answers`, link(smartest, smartest.name), t`${smartest.intelligence.value.toFixed(1)} on the Epoch index`, false, smartest.id)
       : card(t`Smartest that answers`, NONE, t`no scored model has answered yet`, false),
     fastest
-      ? card(t`Fastest answer`, link(fastest, fastest.name), t`first token in ${seconds(fastest.stats.ttftMs)}`, false)
+      ? card(t`Fastest answer`, link(fastest, fastest.name), t`first token in ${seconds(fastest.stats.ttftMs)}`, false, fastest.id)
       : card(t`Fastest answer`, NONE, t`no speed measured yet`, false)
   ];
 }
@@ -668,7 +798,7 @@ function lookupLine(query, message) {
   const answer = h("span");
   const button = h("button", {
     type: "button", disabled: !status?.keySet,
-    title: status?.keySet ? null : t`Set NVIDIA_API_KEY and start the app again`,
+    title: status?.keySet ? null : t`Add your NVIDIA key under “Keys” first`,
     onclick: () => act(async () => {
       button.disabled = true;
       button.textContent = t`Asking NVIDIA…`;
@@ -702,8 +832,7 @@ function bestPick(fitting) {
     h("span", { className: "label" }, passed.length ? t`Best for these filters` : t`Early result`),
     h("strong", {}, avatar(m), link(m, m.name)),
     passed.length ? verdict(first.verdict) : h("span", { className: "soft small" }, t`answered its latest check, ${m.stats.uptime.total} of ${rules.thresholds.minHeartbeats} automatic checks so far`),
-    h("div", { className: "row" }, copyButton(t`Copy model ID`, m.id, true),
-      backups.length > 0 && h("span", { className: "small" }, h("span", { className: "label" }, t`If it fails `), backups.flatMap((b, i) => [i > 0 ? comma : "", link(b.model, b.model.name)]))))];
+    backups.length > 0 && h("span", { className: "backups" }, h("span", { className: "label" }, t`If it fails `), backups.flatMap((b, i) => [i > 0 ? comma : "", link(b.model, b.model.name)])))];
 }
 
 const limits = (finding) => {
@@ -725,6 +854,33 @@ const every = (minutes) => (minutes === 0 ? t`off` : minutes < 60 ? t`every ${mi
 const days = (n) => (n === 1 ? t`1 day` : t`${n} days`);
 const results = (n) => (n === 1 ? t`1 stored value` : t`${n.toLocaleString("en-US")} stored values`);
 
+/** Redraws the bar below; also called every second, because it moves while nothing else changes. */
+let drawActivity = null;
+/** The most automatic tests that were open at once since the last pause. */
+let round = 0;
+
+/** Shows that automatic tests are on: how far this round is, or how long until the next one. */
+function activityBar() {
+  const bar = h("i");
+  const words = h("span", { className: "small" });
+  const element = h("div", { className: "activity" }, h("span", { className: "moving", "aria-hidden": "true" }, bar), words);
+  drawActivity = () => {
+    element.hidden = !status?.automatic;
+    if (element.hidden) { round = 0; return; }
+    const open = status.jobs.filter((j) => !j.manual && isOpen(j));
+    round = open.length === 0 ? 0 : Math.max(round, open.length);
+    element.classList.toggle("busy", open.length > 0);
+    const wait = status.nextCheckAt ? Date.parse(status.nextCheckAt) - Date.now() : null;
+    const length = status.settings.every.availability * 60_000;
+    const share = round ? (round - open.length) / round : wait === null ? 1 : 1 - wait / length;
+    bar.style.width = `${Math.max(0.02, Math.min(1, share)) * 100}%`;
+    const now = open.filter((j) => j.state === "running").map((j) => j.modelId.split("/")[1]);
+    words.textContent = round ? [t`${round - open.length} of ${round} automatic tests done`, now.length > 0 && t`now testing ${now.slice(0, 2).join(comma)}${now.length > 2 ? "…" : ""}`].filter(Boolean).join(" · ")
+      : wait === null ? t`Waiting for the next test` : wait < 60_000 ? t`Next check in less than a minute` : t`Next check in ${Math.ceil(wait / 60_000)} min`;
+  };
+  return element;
+}
+
 /** A picked model counts as failing after this many failed automatic checks in a row. */
 const FAILING = 5;
 
@@ -732,8 +888,9 @@ function automaticPanel({ shownIds, failingIds, showPicked }) {
   const message = h("span", { className: "problem", role: "alert" });
   const line = h("div", { className: "row" });
   const settings = h("div", { className: "settings" });
+  const activity = activityBar();
   const ask = h("div", { role: "alert" });
-  const element = h("section", { className: "panel automatic", "aria-label": t`Automatic tests` }, line, message, settings, ask);
+  const element = h("section", { className: "panel automatic", "aria-label": t`Automatic tests` }, line, activity, message, settings, ask);
   settings.hidden = true;
   const toggle = h("button", {
     type: "button", "data-key": "settings", "aria-expanded": "false", onclick: () => {
@@ -791,6 +948,7 @@ function automaticPanel({ shownIds, failingIds, showPicked }) {
 
   function update(force = false) {
     if (!status) return;
+    drawActivity?.();
     const { settings: now, automatic } = status;
     const state = JSON.stringify([now, automatic, status.keySet, shownIds(), failingIds(), plan?.stored, plan?.requestsPerDay]);
     if (!force && state === drawn) return;
@@ -811,7 +969,7 @@ function automaticPanel({ shownIds, failingIds, showPicked }) {
       picked > 0 && h("button", { type: "button", "data-key": "removeAll", onclick: () => watch([]) }, t`Remove all`),
       h("button", {
         type: "button", className: automatic ? "danger" : "main", "data-key": "startStop", disabled: !status.keySet || (!automatic && picked === 0),
-        title: !status.keySet ? t`Set NVIDIA_API_KEY and start the app again` : picked === 0 ? t`Pick models in the Auto column first` : null,
+        title: !status.keySet ? t`Add your NVIDIA key under “Keys” first` : picked === 0 ? t`Pick models in the Auto column first` : null,
         onclick: () => act(() => api("automatic", { on: !automatic }), message)
       }, automatic ? t`Stop` : t`Start`)
     ].filter(Boolean));
@@ -873,34 +1031,176 @@ function capabilityText(c) {
   return said.size > 1 ? [t`sources disagree`] : [value(c.claims[0].value), h("small", {}, t`claimed, not tested`)];
 }
 
+const PERIODS = [[3, t`3 hours`], [6, t`6 hours`], [12, t`12 hours`], [24, t`24 hours`], [168, t`7 days`]];
+
 async function comparePage() {
-  const all = await api("models");
-  const models = [...compare].map((id) => all.find((m) => m.id === id)).filter(Boolean);
-  if (models.length < 2) {
-    return [pageHead(t`Compare`), h("p", { className: "empty" }, rich`Select two to four models in ${h("a", { href: modelsHash }, t`Models`)} to see them side by side.`)];
+  const message = h("span", { className: "problem", role: "alert" });
+  const periods = h("div", { className: "chips", role: "group", "aria-label": t`Period` });
+  const view = h("div");
+  const open = new Set();
+  let d = await api("compare");
+
+  /** Saves the choice first, because the server works out the figures from it. */
+  const choose = (change) => act(async () => {
+    status.settings = (await api("settings", change)).settings;
+    d = await api("compare");
+    fill();
+  }, message);
+
+  function fill() {
+    hideTip();
+    const key = document.activeElement?.getAttribute("data-key");
+    periods.replaceChildren(h("span", { className: "label" }, t`Period`), ...PERIODS.map(([hours, text]) => h("button", {
+      type: "button", className: "chip", "data-key": `period:${hours}`, "aria-pressed": String(d.hours === hours), onclick: () => choose({ compareHours: hours })
+    }, text)));
+    view.replaceChildren(...(d.models.length === 0
+      ? [h("p", { className: "empty" }, rich`Tick up to ${MAX_COMPARED} models in the Compare column of ${h("a", { href: modelsHash }, t`Models`)}. While none is ticked, the models picked for automatic tests are shown here.`)]
+      : [h("p", { className: "under" }, whichModels(d), " ", dataSince(d)), statusChart(d, open), barCharts(d, open), compareTable(d, choose)]));
+    if (key) document.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
   }
+
+  refreshPage = async (newResults) => {
+    if (newResults) d = await api("compare");
+    fill();
+  };
+  fill();
+  return [pageHead(t`Compare`, periods), message, view];
+}
+
+const whichModels = (d) => (d.picked ? t`Models ticked in the Compare column: ${d.models.length}.`
+  : d.outOf > d.models.length ? t`No model is ticked, so these are the ${d.models.length} with the highest success rate of the ${d.outOf} tested automatically.`
+  : t`No model is ticked, so these are the ones tested automatically.`);
+
+const dataSince = (d) => (d.begins === null ? t`There are no stored tests yet.` : Date.parse(d.begins) > d.from ? t`The stored tests begin at ${when(d.begins)}; earlier times are grey.` : "");
+
+function compareTable(d, choose) {
+  const models = d.models.map((x) => x.model);
+  const inPeriod = new Map(d.models.map((x) => [x.model.id, x.stats]));
   const rate = (r) => (r.rate === null ? NONE : [percent(r.rate), h("small", {}, t`${r.ok} of ${r.total}`)]);
   const rows = [
-    [t`Intelligence (ECI)`, (m) => (m.intelligence ? [m.intelligence.value.toFixed(1), h("small", {}, t`range ${m.intelligence.low?.toFixed(1)}–${m.intelligence.high?.toFixed(1)}`)] : t`no score`)],
     models.some((m) => m.artificialAnalysis) && ["Artificial Analysis", (m) => m.artificialAnalysis?.value ?? t`no score`],
-    [t`Right now`, nowCell], [t`Uptime`, (m) => rate(m.stats.uptime)], [t`Uptime, last 24 hours`, (m) => rate(m.stats.uptime24h)],
-    [t`Tool-call success`, (m) => rate(m.stats.tools)], [t`Multi-step success`, (m) => rate(m.stats.multiStep)],
-    [t`First token, typical`, (m) => seconds(m.stats.ttftMs)], [t`First token, slowest 5%`, (m) => seconds(m.stats.ttftSlowMs)],
-    [t`Tokens per second`, (m) => m.stats.tokensPerSecond ?? NONE],
-    [t`Context window`, (m) => (m.context.value === null ? NONE : [m.context.value.toLocaleString("en-US"), h("small", {}, t(m.context.basis))])],
+    [t`Right now`, nowCell],
+    [t`Tool-call success`, (m) => rate(inPeriod.get(m.id).tools)], [t`Multi-step success`, (m) => rate(inPeriod.get(m.id).multiStep)],
+    [t`First token, slowest 5%`, (m) => seconds(inPeriod.get(m.id).ttftSlowMs)],
     ...Object.entries(CAPABILITY_NAMES).map(([key, name]) => [name, (m) => capabilityText(m.capabilities[key])]),
     [t`Labelled “Free Endpoint”`, (m) => (m.freeEndpoint === null ? NONE : value(m.freeEndpoint))],
     [t`Calls last month`, (m) => m.monthlyCalls?.toLocaleString("en-US") ?? NONE],
     [t`Released`, (m) => m.releaseDate ?? NONE]
   ].filter(Boolean);
-  return [
-    pageHead(t`Compare`),
-    h("div", { className: "scroll" }, h("table", { className: "compare" },
-      h("thead", {}, h("tr", {}, h("td"), models.map((m) => h("th", { scope: "col" }, h("div", { className: "who" }, avatar(m), h("div", {}, link(m, m.name), h("small", {}, m.publisher)), h("button", {
-        type: "button", "aria-label": t`Remove ${m.id}`, onclick: () => { compare.delete(m.id); saveCompare(); void draw(); }
-      }, t`Remove`)))))),
-      h("tbody", {}, rows.map(([name, show]) => h("tr", {}, h("th", { scope: "row" }, name), models.map((m) => h("td", {}, show(m))))))))
-  ];
+  return h("section", { className: "part" }, h("h2", {}, t`Everything else`), h("div", { className: "scroll" }, h("table", { className: "compare" },
+    h("thead", {}, h("tr", {}, h("td"), models.map((m) => h("th", { scope: "col" }, h("div", { className: "who" }, avatar(m), h("div", {}, link(m, m.name), h("small", {}, m.publisher)), d.picked && h("button", {
+      type: "button", "aria-label": t`Remove ${m.id}`, onclick: () => {
+        compare.delete(m.id);
+        void choose({ compare: [...compare] });
+      }
+    }, t`Remove`)))))),
+    h("tbody", {}, rows.map(([name, show]) => h("tr", {}, h("th", { scope: "row" }, name), models.map((m) => h("td", {}, show(m)))))))));
+}
+
+/** A table under a chart that stays open when new results arrive. */
+function openTable(open, name, table) {
+  table.open = open.has(name);
+  table.addEventListener("toggle", () => { if (table.open) open.add(name); else open.delete(name); });
+  return table;
+}
+
+const hover = (el, title, text) => {
+  el.addEventListener("pointermove", (e) => showTip(e, title, text));
+  el.addEventListener("pointerleave", hideTip);
+  return el;
+};
+
+/** One row per model on a shared time axis. Successes stand on top, failures below them with stripes. */
+function statusChart(d, open) {
+  const length = d.columnMinutes * 60_000;
+  const clockTime = (at) => new Date(at).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
+  const day = (at) => new Date(at).toLocaleDateString(locale, { month: "short", day: "numeric" });
+  const span = (i) => `${d.hours > 24 ? `${day(d.from + i * length)}, ` : ""}${clockTime(d.from + i * length)} – ${clockTime(d.from + (i + 1) * length)}`;
+  const words = ([ok, total]) => (total === 0 ? t`No test` : t`${ok} of ${total} succeeded (${percent(ok / total)})`);
+
+  const row = ({ model: m, columns, stats: { uptime } }) => {
+    const strip = h("div", { className: "strip", role: "img", "aria-label": uptime.total === 0 ? t`${m.name}: no test in this period` : t`${m.name}: ${uptime.ok} of ${uptime.total} tests succeeded` }, columns.map((c, i) => {
+      const [ok, total] = c;
+      const part = (className, n) => {
+        const el = h("i", { className });
+        el.style.flexGrow = n;
+        return el;
+      };
+      return hover(h("span", {}, ok > 0 && part("ok", ok), total > ok && part("failed", total - ok)), words(c), span(i));
+    }));
+    return h("div", { className: "line" }, h("span", { className: "model", title: m.id }, link(m, m.name)), strip,
+      h("span", { className: "sum" }, uptime.rate === null ? t`no test` : h("b", {}, percent(uptime.rate)), uptime.rate !== null && h("small", {}, uptime.total === 1 ? t`1 test` : t`${uptime.total} tests`)));
+  };
+
+  // Marks stand at full hours of the clock, not at the edges of the columns.
+  const every = { 3: 1, 6: 1, 12: 2, 24: 4, 168: 24 }[d.hours];
+  const axis = h("div", { className: "axis", "aria-hidden": "true" });
+  const at = new Date(d.from);
+  at.setMinutes(0, 0, 0);
+  for (at.setHours(at.getHours() + 1); at.getTime() < d.to; at.setHours(at.getHours() + 1)) {
+    if (at.getHours() % every !== 0) continue;
+    const label = h("span", {}, every === 24 ? day(at) : at.toLocaleTimeString(locale, { hour: "numeric" }));
+    label.style.left = `${((at.getTime() - d.from) / (d.to - d.from)) * 100}%`;
+    axis.append(label);
+  }
+  const sample = (className, text) => h("li", {}, h("i", { className }), text);
+  return h("section", { className: "part" }, h("h2", {}, t`Status over time`), h("div", { className: "panel history" },
+    d.models.map(row), h("div", { className: "line" }, h("span", { className: "model" }), axis, h("span", { className: "sum" })),
+    h("ul", { className: "legend" }, sample("ok", t`succeeded`), sample("failed", t`failed`), sample("", t`no test`), h("li", {}, t`Automatic checks only. Problems of our own quota, key or connection are left out.`)),
+    openTable(open, "status", dataTable(t`Show as a table`, [t`Time`, ...d.models.map((x) => x.model.name)],
+      d.models[0].columns.map((_, i) => [span(i), ...d.models.map(({ columns: c }) => (c[i][1] === 0 ? NONE : t`${c[i][0]} of ${c[i][1]}`))]).reverse()))));
+}
+
+/** Seven small charts, one bar per model, always in the same order. */
+function barCharts(d, open) {
+  const exact = (v, digits = 1) => v.toLocaleString("en-US", { maximumFractionDigits: digits });
+  const time = (ms) => t`${exact(ms / 1000, 2)} s`;
+  const range = (x, show) => (x ? t`lowest ${show(x.low)}, highest ${show(x.high)}, ${x.count} ${x.count === 1 ? t`answer` : t`answers`}` : "");
+  const measuredBy = (key, show) => (x) => (x[key] && { at: x[key].mean, text: show(x[key].mean), more: range(x[key], show) });
+  const sources = (m) => m.context.claims.map((c) => c.value).filter((v) => typeof v === "number");
+
+  const charts = [
+    [t`Success rate`, t`no test`, ({ stats: { uptime: u } }) => (u.rate === null ? null : { at: u.rate, text: percent(u.rate), more: t`${u.ok} of ${u.total}` }), 1],
+    [t`Number of tests`, t`no test`, ({ stats: { uptime: u } }) => (u.total === 0 ? null : { at: u.total, text: exact(u.total), more: t`automatic checks in this period` })],
+    [t`Average duration`, t`no answer`, measuredBy("durationMs", time)],
+    [t`First token, average`, t`no answer`, measuredBy("firstTokenMs", time)],
+    [t`Tokens per second, average`, t`no answer`, measuredBy("tokensPerSecond", exact)],
+    [t`Intelligence (ECI)`, t`no score`, ({ model: { intelligence: i } }) => i && {
+      at: i.value, low: i.low ?? i.value, high: i.high ?? i.value, text: exact(i.value), more: i.low === null || i.high === null ? "" : t`published range ${exact(i.low)} to ${exact(i.high)}`
+    }],
+    [t`Context window`, t`not known`, ({ model: m }) => {
+      const said = sources(m);
+      return m.context.value === null ? null : {
+        at: m.context.value, text: tokens(m.context.value),
+        more: [t`${exact(m.context.value)} tokens, ${t(m.context.basis)}`, said.length > 0 && (Math.min(...said) === Math.max(...said) ? t`sources say ${exact(said[0])}` : t`sources say ${exact(Math.min(...said))} to ${exact(Math.max(...said))}`)].filter(Boolean).join(" · ")
+      };
+    }]
+  ].map(([title, none, read, most]) => ({ title, none, most, values: d.models.map(read) }));
+
+  const draw = ({ title, none, most, values }) => {
+    const known = values.filter(Boolean);
+    // The index has no zero, so its bar is the published range and a mark shows the score.
+    const ranged = known.some((v) => v.low !== undefined);
+    const from = ranged ? Math.floor(Math.min(...known.map((v) => v.low)) - 1) : 0;
+    const to = ranged ? Math.ceil(Math.max(...known.map((v) => v.high)) + 1) : most ?? Math.max(...known.map((v) => v.at), 0);
+    const share = (v) => (to > from ? ((v - from) / (to - from)) * 100 : 0);
+    const bar = (v) => {
+      const el = h("i", { className: ranged ? "range" : v.at === 0 ? "zero" : "" });
+      el.style.left = `${ranged ? share(v.low) : 0}%`;
+      el.style.width = `${ranged ? share(v.high) - share(v.low) : share(v.at)}%`;
+      const dot = ranged && h("u");
+      if (dot) dot.style.left = `${share(v.at)}%`;
+      return h("span", { className: "track" }, el, dot);
+    };
+    return h("div", { className: "panel small-chart" }, h("h3", {}, title), values.map((v, i) => {
+      const m = d.models[i].model;
+      const line = h("div", { className: "line" }, h("span", { className: "model", title: m.id }, m.name), v ? bar(v) : h("span", { className: "track none" }), h("span", { className: v ? "sum" : "sum soft" }, v ? v.text : none));
+      return v ? hover(line, `${m.name}: ${v.text}`, v.more) : line;
+    }), ranged && h("p", { className: "hint" }, t`Scale from ${from} to ${to}. The bar is the published range, the mark is the score.`));
+  };
+  const cell = (v, none) => (v ? [v.text, v.more && h("small", {}, v.more)] : none);
+  return h("section", { className: "part" }, h("h2", {}, t`Side by side`), h("div", { className: "charts" }, charts.map(draw)),
+    openTable(open, "bars", dataTable(t`Show as a table`, [t`Model`, ...charts.map((c) => c.title)], d.models.map((x, i) => [x.model.name, ...charts.map((c) => cell(c.values[i], c.none))]))));
 }
 
 // ---------- Changes ----------
@@ -1013,7 +1313,7 @@ function testPanel(m, suites) {
       suites.map((suite) => h("button", { type: "button", disabled: off(suite), onclick: () => start(suite) }, SUITE_NAMES[suite])),
       suites.length > 0 && h("button", { type: "button", disabled: off("all"), onclick: () => start("all") }, t`Test everything`),
       open.some((j) => j.manual) && h("button", { type: "button", onclick: () => act(() => api("stop", {}), message) }, t`Stop`), clear),
-    h("p", { className: "under" }, !status?.keySet && t`Set NVIDIA_API_KEY and start the app again to run tests. `,
+    h("p", { className: "under" }, !status?.keySet && t`To run tests, add your NVIDIA key under “Keys”. `,
       last && h("span", { className: "soft small" }, `${SUITE_NAMES[last.suite]}, ${ago(last.finishedAt)}: ${summaryText(last.summary)}`), " ", message)
   ];
 }
@@ -1191,8 +1491,9 @@ async function poll() {
   }
   const failed = status.sources.filter((x) => !x.ok);
   const lines = [];
-  if (!status.keySet) lines.push(h("p", {}, rich`Live tests are off, because ${h("code", {}, "NVIDIA_API_KEY")} is not set. Set it in your shell and start the app again to measure uptime and tool calling.`));
-  else if (status.keyRefused) lines.push(h("p", {}, rich`NVIDIA refuses the API key. Create a new one at build.nvidia.com, set ${h("code", {}, "NVIDIA_API_KEY")} and start the app again.`));
+  const keysLink = () => h("button", { type: "button", className: "plain", onclick: openKeys }, t`Keys`);
+  if (!status.keySet) lines.push(h("p", {}, rich`Live tests are off, because there is no NVIDIA key yet. Add one under ${keysLink()} to measure uptime and tool calling.`));
+  else if (status.keyRefused) lines.push(h("p", {}, rich`NVIDIA refuses the API key. Create a new one at build.nvidia.com and save it under ${keysLink()}.`));
   if (status.refreshing && status.listed === 0) lines.push(h("p", {}, t`Reading the model list, cards and scores for the first time…`));
   if (failed.length) {
     lines.push(h("p", {}, t`Could not read ${failed.map((x) => `${SOURCE_NAMES[x.source] ?? x.source}${x.lastOkAt ? t` (showing data from ${when(x.lastOkAt)})` : ""}`).join(comma)}: ${fromServer(failed[0].detail)}`));
@@ -1205,8 +1506,10 @@ async function poll() {
     status.automatic ? t`Automatic tests are running.` : t`Automatic tests are off.`
   ].filter(Boolean).join(" ");
 
+  if (saving === 0) compare = new Set(status.settings.compare);
+
   const outcome = JSON.stringify([status.lastTestAt, status.jobs.map((j) => [j.id, j.finishedAt]), status.sources.map((x) => x.at)]);
-  const state = outcome + JSON.stringify([status.jobs.map((j) => j.state), status.automatic, status.settings]);
+  const state = outcome + JSON.stringify([status.jobs.map((j) => j.state), status.automatic, status.settings, status.keys]);
   if (state !== seen.state) {
     const first = seen.state === "";
     const newResults = outcome !== seen.outcome;
@@ -1229,7 +1532,7 @@ addEventListener("keydown", (e) => {
 
 await poll();
 await draw();
-setInterval(() => { for (const el of document.querySelectorAll(".clock")) el.textContent = elapsed(el.dataset.since); }, 1000);
+setInterval(() => { for (const el of document.querySelectorAll(".clock")) el.textContent = elapsed(el.dataset.since); drawActivity?.(); }, 1000);
 /** Every second while a test runs, also in the background. Otherwise every five seconds while the page is visible. */
 let beat = 0;
 setInterval(() => {

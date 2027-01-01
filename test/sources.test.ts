@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type http from "node:http";
 import { test } from "node:test";
 import { contextFromCard, inputsFromCard, parseTokens } from "../src/card.ts";
 import { loadConfig } from "../src/config.ts";
@@ -242,4 +243,15 @@ test("refuses settings that make no sense", () => {
   assert.equal(loadConfig({}).host, "127.0.0.1");
   assert.equal(loadConfig({ HOST: "localhost" }).host, "localhost");
   assert.equal(loadConfig({}).rpm, 39);
+});
+
+test("a key never follows a redirect to another address", async () => {
+  const { fake, config, store } = await setup({
+    ...files([GLM]),
+    "/aa/language/models/free": (_: http.IncomingMessage, response: http.ServerResponse) => { response.writeHead(302, { Location: "/stolen" }); response.end(); }
+  }, { ARTIFICIAL_ANALYSIS_API_KEY: "aa" });
+  const results = await refresh(store, config);
+  await fake.close();
+  assert.equal(results.find((r) => r.source === "artificial-analysis")?.ok, false);
+  assert.equal(fake.requests.some((r) => r.path === "/stolen"), false);
 });

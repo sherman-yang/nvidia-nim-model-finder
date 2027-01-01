@@ -4,14 +4,17 @@ import http from "node:http";
 import path from "node:path";
 import { ROOT } from "./config.ts";
 import type { Config } from "./config.ts";
+import { comparison } from "./compare.ts";
 import type { Store } from "./db.ts";
 import { OURS, shorten } from "./errors.ts";
+import { checkArtificialAnalysis, checkNvidia, isKeyName, looksLikeKey, sourceOf } from "./keys.ts";
+import type { KeyName, Keys, Verdict } from "./keys.ts";
 import { canRunAutomatically, suitesFor } from "./monitor.ts";
-import type { Monitor } from "./monitor.ts";
+import type { Monitor, Suite } from "./monitor.ts";
 import type { NimClient } from "./nim.ts";
 import { ANY_PURPOSE, find, judgeAll, loadRetired, SORTS } from "./rules.ts";
 import type { FindOptions, Rules, Sort } from "./rules.ts";
-import { changeSettings, INTERVALS, KEEP_DAYS, readSettings, requestsPerDay } from "./settings.ts";
+import { changeSettings, INTERVALS, KEEP_DAYS, readSettings, requestsPerDay, RUN_TESTS } from "./settings.ts";
 import { snippets } from "./snippets.ts";
 import { allViews, DAY } from "./view.ts";
 
@@ -32,6 +35,7 @@ export interface App {
   client: NimClient;
   config: Config;
   rules: Rules;
+  keys: Keys;
 }
 
 class HttpError extends Error {
@@ -129,13 +133,58 @@ const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._:-]*$/;
 async function lookup(app: App, raw: unknown) {
   const name = String(raw ?? "").trim();
   if (!MODEL_NAME.test(name)) throw new HttpError(400, "give a name of the form publisher/model");
-  if (!app.config.apiKey) throw new HttpError(409, "NVIDIA_API_KEY is not set");
+  if (!app.config.apiKey) throw new HttpError(409, "there is no NVIDIA key yet");
   if (allViews(app.store).some((m) => m.id === name)) throw new HttpError(409, "this model is in the catalogue already");
   const r = await app.client.chat({ model: name, messages: [{ role: "user", content: "Hi" }], max_tokens: 1 });
   const endedOn = /end of life on\s+(\d{4}-\d{2}-\d{2})/i.exec(r.error)?.[1] ?? null;
   if (endedOn) app.store.saveSetting("retired", { ...(app.store.setting("retired") ?? {}), [name]: endedOn });
   const state = endedOn ? "retired" : r.outcome === "unavailable" ? "unknown" : r.outcome === "ok" ? "answers" : "error";
   return { name, state, endedOn, httpStatus: r.httpStatus, detail: shorten(r.error) };
+}
+
+/** Tries a key on a model only when NVIDIA's list refuses it, because a key may be limited to models. */
+async function checkKey(app: App, name: KeyName, key: string): Promise<Verdict> {
+  if (name === "artificialAnalysis") return checkArtificialAnalysis(app.config, key);
+  await app.client.reserve();
+  const answer = await checkNvidia(app.config, key);
+  const models = allViews(app.store).filter((m) => m.listed && m.callStyle === "chat");
+  const model = models.find((m) => m.stats.now?.outcome === "ok") ?? models[0];
+  if (answer === "accepted" || !model) return answer;
+  // No server can grant this many tokens, so the request ends before the model does any work.
+  const { outcome } = await app.client.forJob(() => false, { apiKey: key }).chat({ model: model.id, messages: [{ role: "user", content: "Hi" }], max_tokens: 99_999_999 });
+  if (outcome === "auth_error") return "refused";
+  return ["ok", "request_error", "rate_limited"].includes(outcome) ? "accepted" : "unclear";
+}
+
+/** Reads what the new key opens, or forgets what the removed one had opened. */
+async function applyKey(app: App, name: KeyName): Promise<void> {
+  // A reading that is under way still uses the earlier key.
+  if (app.monitor.refreshing) await app.monitor.refresh();
+  if (app.keys.state()[name]) await app.monitor.refresh();
+  else app.store.forgetSource(sourceOf(name));
+}
+
+async function saveKey(app: App, { name, key }: Record<string, unknown>) {
+  if (!isKeyName(name)) throw new HttpError(400, "unknown kind of key");
+  const text = typeof key === "string" ? key.trim() : key;
+  if (!looksLikeKey(text)) throw new HttpError(400, "this does not look like a key");
+  const answer = await checkKey(app, name, text);
+  if (answer === "refused") throw new HttpError(422, "the provider refuses this key, so it was not saved");
+  if (answer === "unclear") throw new HttpError(502, "the key could not be checked just now, so it was not saved");
+  app.keys.save(name, text);
+  void applyKey(app, name).catch((error: Error) => console.error(`After the key change: ${shorten(error.message)}`));
+  return status(app);
+}
+
+function removeKey(app: App, { name }: Record<string, unknown>) {
+  if (!isKeyName(name)) throw new HttpError(400, "unknown kind of key");
+  app.keys.remove(name);
+  if (!app.client.hasKey) {
+    app.monitor.setAutomatic(false);
+    app.monitor.stop(true);
+  }
+  void applyKey(app, name).catch((error: Error) => console.error(`After the key change: ${shorten(error.message)}`));
+  return status(app);
 }
 
 /** The names that came with the app, and those NVIDIA has answered for since. */
@@ -151,7 +200,8 @@ function status(app: App) {
   const jobs = app.monitor.jobs();
   return {
     keySet: app.config.apiKey !== "",
-    keyRefused: latest.length > 0 && Date.now() - Date.parse(latest[0].at) < 10 * 60_000 && latest.every((p) => p.outcome === "auth_error"),
+    keys: app.keys.state(),
+    keyRefused: latest.length > 0 && Date.now() - Date.parse(latest[0].at) < 10 * 60_000 && Date.parse(latest[0].at) > app.keys.changedAt && latest.every((p) => p.outcome === "auth_error"),
     automatic: app.monitor.automatic,
     settings: readSettings(app.store),
     refreshing: app.monitor.refreshing,
@@ -160,6 +210,10 @@ function status(app: App) {
     listed: app.store.models().filter((m) => m.listed).length,
     lastTestAt: latest[0]?.at ?? null,
     sources: app.store.sourceRuns(),
+    rpm: app.config.rpm,
+    requests: RUN_TESTS,
+    run: app.monitor.run(),
+    nextCheckAt: app.monitor.nextCheckAt(),
     jobs: [...jobs.filter((j) => !j.finishedAt), ...jobs.filter((j) => j.finishedAt).slice(0, 60)]
   };
 }
@@ -175,18 +229,34 @@ function plan(app: App, keepDays: number) {
   };
 }
 
+/** "check" is the short test for a model, whichever one that is. */
+const SHORT: readonly Suite[] = ["quick", "address"];
+
+/** One run over many models. A test that a model cannot take is left out. */
+function startRun(app: App, ids: unknown[], tests: unknown) {
+  if (!Array.isArray(tests) || tests.length === 0 || !tests.every((name) => Object.hasOwn(RUN_TESTS, name))) throw new HttpError(400, `suites must name at least one of ${Object.keys(RUN_TESTS).join(", ")}`);
+  const known = new Map(allViews(app.store).map((m) => [m.id, m]));
+  const jobs = ids.flatMap((id) => {
+    const model = known.get(id as string);
+    if (!model) throw new HttpError(404, `unknown model: ${String(id).slice(0, 100)}`);
+    return suitesFor(model).filter((s) => tests.includes(SHORT.includes(s) ? "quick" : s)).map((suite) => ({ modelId: model.id, suite }));
+  });
+  if (jobs.length === 0) throw new HttpError(400, "none of these models can take these tests");
+  return app.monitor.addRun(jobs);
+}
+
 function startTests(app: App, body: Record<string, unknown>) {
-  if (!app.config.apiKey) throw new HttpError(409, "NVIDIA_API_KEY is not set");
+  if (!app.config.apiKey) throw new HttpError(409, "there is no NVIDIA key yet");
   if (!Array.isArray(body.models) || body.models.length === 0) throw new HttpError(400, "models must be a list of model names");
+  if (body.suites !== undefined) return startRun(app, body.models, body.suites);
   const known = new Map(allViews(app.store).map((m) => [m.id, m]));
   // Check everything first, so that a wrong name does not leave half of the tests started.
   const wanted = body.models.map((id) => {
     const model = known.get(id as string);
     if (!model) throw new HttpError(404, `unknown model: ${String(id).slice(0, 100)}`);
     const possible = suitesFor(model);
-    // "check" is the short test for this model, whichever one that is.
     const suites = body.suite === "all" ? possible
-      : body.suite === "check" ? possible.filter((s) => s === "quick" || s === "address")
+      : body.suite === "check" ? possible.filter((s) => SHORT.includes(s))
       : possible.filter((s) => s === body.suite);
     if (suites.length === 0) throw new HttpError(400, `possible tests for ${model.id}: ${possible.join(", ") || "none"}`);
     return { model, suites };
@@ -205,6 +275,7 @@ async function api(app: App, request: http.IncomingMessage, url: URL): Promise<u
       const purpose = [ANY_PURPOSE, ...app.rules.presets].find((p) => p.id === id) ?? ANY_PURPOSE;
       return judgeAll(allViews(app.store), purpose, app.rules.thresholds);
     }
+    case "GET /api/compare": return comparison(app.store);
     case "GET /api/model": return modelDetail(app, url.searchParams.get("id") ?? "");
     case "GET /api/changes": return app.store.changes();
     case "GET /api/retired": return retired(app);
@@ -226,7 +297,7 @@ async function api(app: App, request: http.IncomingMessage, url: URL): Promise<u
     case "POST /api/automatic": {
       const { on } = await readJson(request);
       if (typeof on !== "boolean") throw new HttpError(400, "on must be true or false");
-      if (on && !app.config.apiKey) throw new HttpError(409, "NVIDIA_API_KEY is not set");
+      if (on && !app.config.apiKey) throw new HttpError(409, "there is no NVIDIA key yet");
       if (on && readSettings(app.store).watch.length === 0) throw new HttpError(409, "pick at least one model first");
       app.monitor.setAutomatic(on);
       return status(app);
@@ -235,14 +306,16 @@ async function api(app: App, request: http.IncomingMessage, url: URL): Promise<u
     case "POST /api/settings": {
       const change = await readJson(request);
       try {
-        changeSettings(app.store, change, new Set(allViews(app.store).filter((m) => m.listed && canRunAutomatically(m)).map((m) => m.id)));
+        changeSettings(app.store, change, new Set(allViews(app.store).filter((m) => m.listed && canRunAutomatically(m)).map((m) => m.id)), new Set(app.store.models().map((m) => m.id)));
       } catch (error) {
         throw new HttpError(400, (error as Error).message);
       }
       if (change.keepDays !== undefined) app.monitor.cleanUp();
-      if (app.monitor.automatic) app.monitor.setAutomatic(readSettings(app.store).watch.length > 0);
+      if (app.monitor.automatic && (change.watch !== undefined || change.every !== undefined)) app.monitor.setAutomatic(readSettings(app.store).watch.length > 0);
       return plan(app, readSettings(app.store).keepDays);
     }
+    case "POST /api/keys": return await saveKey(app, await readJson(request));
+    case "POST /api/keys/remove": return removeKey(app, await readJson(request));
     case "POST /api/clear": {
       const { model } = await readJson(request);
       if (model !== undefined && !app.store.models().some((m) => m.id === model)) throw new HttpError(404, "unknown model");

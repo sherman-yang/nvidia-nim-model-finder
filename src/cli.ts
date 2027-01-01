@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import { loadConfig } from "./config.ts";
 import { Store } from "./db.ts";
 import type { Change } from "./db.ts";
+import { Keys } from "./keys.ts";
 import { Limiter } from "./limiter.ts";
 import { BY_NAME, Monitor, suitesFor } from "./monitor.ts";
 import { NimClient } from "./nim.ts";
@@ -36,7 +37,7 @@ Options
   --free                     For find: must be labelled as a free endpoint
   --suite <name>             For test: ${BY_NAME.join(", ")} or all (default)
 
-Tests need NVIDIA_API_KEY in the environment.`;
+Tests need an NVIDIA key: NVIDIA_API_KEY in the environment, or a key saved on the page.`;
 
 class UsageError extends Error {}
 
@@ -124,7 +125,8 @@ async function main(): Promise<void> {
 
   const config = loadConfig();
   const store = new Store(path.join(config.dataDir, "history.sqlite"));
-  const client = new NimClient({ ...config, baseUrl: config.nimBase, limiter: new Limiter(config.rpm, store) });
+  const keys = new Keys(config);
+  const client = new NimClient({ ...config, apiKey: () => config.apiKey, baseUrl: config.nimBase, limiter: new Limiter(config.rpm, store) });
   const monitor = new Monitor(store, client, config);
   const rules = loadRules();
   const print = (value: unknown, text: () => string) => console.log(opt.json ? JSON.stringify(value, null, 2) : text());
@@ -153,7 +155,7 @@ async function main(): Promise<void> {
 
   switch (command) {
     case "serve": {
-      const server = createServer({ store, monitor, client, config, rules });
+      const server = createServer({ store, monitor, client, config, rules, keys });
       await new Promise<void>((resolve, reject) => {
         server.once("error", (error: NodeJS.ErrnoException) =>
           reject(error.code === "EADDRINUSE" ? new UsageError(`port ${config.port} is in use. Stop the other program or set PORT.`) : error));
@@ -162,7 +164,7 @@ async function main(): Promise<void> {
       const address = server.address();
       const port = typeof address === "object" && address ? address.port : config.port;
       console.log(`NIM Model Finder: http://${config.host === "127.0.0.1" ? "localhost" : config.host}:${port}`);
-      if (!config.apiKey) console.log("NVIDIA_API_KEY is not set, so only published data is shown and nothing is tested.");
+      if (!config.apiKey) console.log("There is no NVIDIA key yet, so only published data is shown and nothing is tested. Add one under Keys on the page.");
       else console.log("Nothing is tested until you press Test, or pick models and start automatic tests on the page.");
       monitor.open();
       const stop = () => {
@@ -230,7 +232,7 @@ async function main(): Promise<void> {
       break;
     }
     case "test": {
-      if (!config.apiKey) throw new UsageError("NVIDIA_API_KEY is not set");
+      if (!config.apiKey) throw new UsageError("there is no NVIDIA key: set NVIDIA_API_KEY, or save a key on the page");
       const all = await views();
       const models = opt.agents ? all.filter((m) => m.listed && m.agentCandidate) : rest.map((name) => pick(all, name));
       if (models.length === 0) throw new UsageError("name a model or use --agents");

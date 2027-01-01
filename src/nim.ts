@@ -43,7 +43,8 @@ export interface ChatResult {
 
 export interface NimClientOptions {
   baseUrl: string;
-  apiKey: string;
+  /** A function when the key can change while the app runs. */
+  apiKey: string | (() => string);
   limiter: Limiter;
   idleTimeoutMs: number;
   hardTimeoutMs: number;
@@ -146,7 +147,15 @@ export class NimClient {
   }
 
   get hasKey(): boolean {
-    return this.#o.apiKey !== "";
+    return this.#key() !== "";
+  }
+
+  #key(): string {
+    return typeof this.#o.apiKey === "function" ? this.#o.apiKey() : this.#o.apiKey;
+  }
+
+  #auth(): Record<string, string> {
+    return this.hasKey ? { Authorization: `Bearer ${this.#key()}` } : {};
   }
 
   /** Waits for a place in the shared queue, for a request that is sent elsewhere in the app. */
@@ -184,7 +193,7 @@ export class NimClient {
           headers: {
             Accept: "application/json",
             ...(method === "POST" ? { "Content-Type": "application/json" } : {}),
-            ...(this.#o.apiKey ? { Authorization: `Bearer ${this.#o.apiKey}` } : {})
+            ...this.#auth()
           },
           body: method === "POST" ? "{}" : undefined,
           signal: AbortSignal.timeout(idleTimeoutMs)
@@ -264,7 +273,7 @@ export class NimClient {
         headers: {
           "Content-Type": "application/json",
           Accept: payload.stream ? "text/event-stream" : "application/json",
-          ...(this.#o.apiKey ? { Authorization: `Bearer ${this.#o.apiKey}` } : {})
+          ...this.#auth()
         },
         body: JSON.stringify(payload),
         signal: controller.signal

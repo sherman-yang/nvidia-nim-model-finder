@@ -133,10 +133,16 @@ function failedInARow(beats: Probe[]): number {
   return counted.length - 1 - counted.findLastIndex((p) => p.outcome === "ok");
 }
 
+/** A single question, which shows whether and how fast the model answers. */
+export const isCheck = (p: Probe): boolean => ["heartbeat", "quick", "address"].includes(p.suite) && ["count", "embed", "address"].includes(p.task);
+
+/** The task that needs two lookups, the second built on the first. */
+export const MULTI_STEP_TASKS: ReadonlySet<string> = new Set(["multi_step"]);
+
 const TRANSPORT = new Set(["timeout", "server_error", "broken_stream", "empty", "unavailable", "request_error"]);
 
 /** Only answered tasks count: outages are already in the uptime, and a cut-off answer proves nothing. */
-function taskRate(probes: Probe[], tasks: ReadonlySet<string>): Rate {
+export function taskRate(probes: Probe[], tasks: ReadonlySet<string>): Rate {
   const counted = probes.filter((p) => tasks.has(p.task) && !OURS.has(p.outcome) && !TRANSPORT.has(p.outcome) && p.outcome !== "truncated");
   return rate(counted.filter((p) => p.outcome === "ok").length, counted.length);
 }
@@ -180,7 +186,7 @@ export function buildView(m: ModelRecord, facts: Fact[], measurements: Measureme
 
   const beats = probes.filter((p) => p.suite === "heartbeat");
   const quick = probes.filter((p) => p.suite === "quick");
-  const checks = probes.filter((p) => ["heartbeat", "quick", "address"].includes(p.suite) && ["count", "embed", "address"].includes(p.task));
+  const checks = probes.filter(isCheck);
   const answered = checks.filter((p) => p.outcome === "ok");
   const agent = probes.filter((p) => p.suite === "agent");
   const failures: Record<string, number> = {};
@@ -230,7 +236,7 @@ export function buildView(m: ModelRecord, facts: Fact[], measurements: Measureme
       uptime: uptime(beats, ""),
       failedInARow: failedInARow(beats),
       tools: taskRate(agent, TOOL_TASKS),
-      multiStep: taskRate(agent, new Set(["multi_step"])),
+      multiStep: taskRate(agent, MULTI_STEP_TASKS),
       ttftMs: percentile(numbers(answered.map((p) => p.ttftMs)), 0.5, 1),
       ttftCount: numbers(answered.map((p) => p.ttftMs)).length,
       ttftSlowMs: percentile(numbers(beats.filter((p) => p.outcome === "ok").map((p) => p.ttftMs)), 0.95, 20),

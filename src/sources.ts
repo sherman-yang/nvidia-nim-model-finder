@@ -15,8 +15,10 @@ type Facts = Map<string, Record<string, unknown>>;
 /** Changes of these fields are news for somebody who uses the model. */
 const WATCHED = new Set(["context", "maxOutput", "tools", "structuredOutput", "freeEndpoint", "endpoints", "deprecated", "access", "endpointUrl", "runtimeStatus"]);
 
+/** A request with headers carries a key, so it never follows a redirect to another address. */
 async function get(url: string, headers: Record<string, string> = {}, timeoutMs = 60_000): Promise<Response> {
-  const response = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
+  const redirect = Object.keys(headers).length > 0 ? "error" : "follow";
+  const response = await fetch(url, { headers, redirect, signal: AbortSignal.timeout(timeoutMs) });
   // An answer whose body is never read holds its connection open, so a failure is emptied first.
   if (!response.ok) {
     await response.body?.cancel();

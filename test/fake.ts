@@ -94,6 +94,7 @@ export async function fakeNim(models: Record<string, Behaviour>, files: Record<s
       const file = files[url.pathname] ?? (url.pathname === "/v1/models" ? { data: Object.keys(models).map((id) => ({ id })) } : undefined);
       requests.push({ path: url.pathname, body: {}, headers: request.headers });
       if (file === undefined) return fail(response, 404, "not found");
+      if (typeof file === "function") return file(request, response);
       response.end(Buffer.isBuffer(file) ? file : JSON.stringify(file));
       return;
     }

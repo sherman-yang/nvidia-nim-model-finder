@@ -5,15 +5,13 @@ export const TEXTS = {
   // Frame of the page
   "Models": "模型", "Compare": "对比", "Changes": "变化", "Pages": "页面", "Light": "浅色", "Dark": "深色", "Switch to dark": "切换到深色", "Switch to light": "切换到浅色",
   "{0} · NIM Model Finder": "{0} · NIM Model Finder",
-  "Unofficial, not affiliated with NVIDIA. Model list and cards: {0}. Intelligence scores: {1} by Epoch AI, {2}. Model data: NVIDIA and {3}.":
-    "非官方项目，与 NVIDIA 无关联。模型列表和模型卡：{0}。智能分数：Epoch AI 的 {1}，{2}。模型数据：NVIDIA 和 {3}。",
+  "Unofficial, not affiliated with NVIDIA. Model list and cards: {0}. Intelligence scores: {1} by Epoch AI, {2}, and {3} with your own key. Model data: NVIDIA and {4}.":
+    "非官方项目，与 NVIDIA 无关联。模型列表和模型卡：{0}。智能分数：Epoch AI 的 {1}，{2}；使用你自己的 key 时还有 {3}。模型数据：NVIDIA 和 {4}。",
   "Epoch Capabilities Index": "Epoch Capabilities Index",
   "This could not be loaded": "无法加载",
   "The local server does not answer. Start it again with {0}.": "本地服务没有响应。请用 {0} 重新启动。",
-  "Live tests are off, because {0} is not set. Set it in your shell and start the app again to measure uptime and tool calling.":
-    "没有设置 {0}，所以无法实测。请在 shell 中设置后重新启动应用，才能测量可用率和工具调用。",
-  "NVIDIA refuses the API key. Create a new one at build.nvidia.com, set {0} and start the app again.":
-    "NVIDIA 拒绝了这个 API key。请在 build.nvidia.com 创建新的 key，设置 {0} 后重新启动应用。",
+  "Live tests are off, because there is no NVIDIA key yet. Add one under {0} to measure uptime and tool calling.": "实时测试已关闭，因为还没有 NVIDIA key。请在{0}中添加，以测量可用率和工具调用。",
+  "NVIDIA refuses the API key. Create a new one at build.nvidia.com and save it under {0}.": "NVIDIA 拒绝了这个 API key。请在 build.nvidia.com 创建新的 key，并在{0}中保存。",
   "Reading the model list, cards and scores for the first time…": "正在首次读取模型列表、模型卡和分数…",
   "Could not read {0}: {1}": "无法读取 {0}：{1}", " (showing data from {0})": "（显示 {0} 的数据）",
   "{0} models, list read {1}.": "共 {0} 个模型，列表读取于 {1}。", "Last test {0}.": "最近一次测试：{0}。", "No tests yet.": "还没有测试。",
@@ -61,8 +59,8 @@ export const TEXTS = {
   "Context window, at least": "上下文窗口下限", "Output limit": "输出上限", "Free endpoint": "免费端点", "Endpoints": "端点", "Deprecated": "已弃用",
   "Test": "测试", "Test {0}": "测试 {0}", "Test these {0}": "测试这 {0} 个", "Test {0} automatically": "自动测试 {0}", "Test now": "立即测试", "Check the address": "检查地址", "Test everything": "全部测试", "Stop": "停止", "Start": "开始",
   "Tests done": "已完成的测试", " {0} of {1} tests done ": " 已完成 {0}/{1} 个测试 ",
-  "One request each, plus a tool call where it applies: at most {0} requests": "每个模型一个请求，支持工具的再加一次工具调用：最多 {0} 个请求",
-  "Set NVIDIA_API_KEY and start the app again": "请设置 NVIDIA_API_KEY 并重新启动应用", "Set NVIDIA_API_KEY and start the app again to run tests. ": "要运行测试，请设置 NVIDIA_API_KEY 并重新启动应用。",
+ 
+  "Add your NVIDIA key under “Keys” first": "请先在“密钥”中添加 NVIDIA key", "To run tests, add your NVIDIA key under “Keys”. ": "要运行测试，请在“密钥”中添加 NVIDIA key。",
 
   // Sources
   "NVIDIA model list": "NVIDIA 模型列表", "NVIDIA model page": "NVIDIA 模型页面", "NVIDIA catalogue": "NVIDIA 目录", "NVIDIA service list": "NVIDIA 服务列表", "our test": "我们的测试",
@@ -72,7 +70,7 @@ export const TEXTS = {
   // Filters
   "Filters": "筛选", "What for": "用途", "Purpose": "用途", "Name": "名称", "Search": "搜索", "Publisher": "发布者", "{0} selected": "已选 {0} 个", "Kind": "类型", "Topic": "主题",
   "Any": "不限", "Any purpose": "不限用途", "Any topic": "不限主题", "Any time": "不限时间", "Any way": "不限方式", "Anything": "不限", "Every kind": "所有类型",
-  "Intelligence, at least": "智能分数至少", "Context, at least": "上下文至少", "Uptime, at least": "可用率至少", "Tool calls correct, at least": "工具调用正确率至少", "Multi-step done, at least": "多步任务完成率至少",
+  "Epoch score, at least": "Epoch 分数至少", "Context, at least": "上下文至少", "Uptime, at least": "可用率至少", "Tool calls correct, at least": "工具调用正确率至少", "Multi-step done, at least": "多步任务完成率至少",
   "First token within": "首个 token 不超过", "Tokens per second, at least": "每秒 token 数至少", "Released": "发布日期",
   "Last 30 days": "最近 30 天", "Last 90 days": "最近 90 天", "Last 180 days": "最近 180 天", "Last year": "最近一年",
   "Must be able to": "必须支持", "More": "更多", "Labelled “Free Endpoint”": "标有“Free Endpoint”", "Partner endpoint": "合作方端点", "Can be downloaded": "可以下载",
@@ -90,15 +88,25 @@ export const TEXTS = {
   "Fast chat": "快速对话", "Short waiting time before the answer starts.": "开始回答前的等待时间短。",
   "Embeddings": "向量", "Vectors for search and retrieval.": "用于搜索和检索的向量。",
 
+  // Keys
+  "Keys": "密钥", "Close": "关闭", "Save": "保存", "Checking…": "正在验证…", "Get a key": "获取 key", "Paste the key": "粘贴 key", "{0} key": "{0} 的 key",
+  "Saved on this page": "已在页面上保存", "Set by {0}": "由 {0} 设置", "Not set": "未设置", "Needed to test models.": "测试模型时需要。",
+  "Optional. Fills the column “AA score”. Free for internal use, not for republishing.": "可选，用于填充“AA 分数”列。免费供内部使用，不得再次公开。",
+  "Keys saved here are kept as plain text in {0}, a file only your user account can open. Each key is sent only to its own provider.": "在这里保存的 key 以明文存放在 {0}，只有你的用户账号能打开这个文件。每个 key 只发送给它自己的服务商。",
+
   // Table
-  "Models on NVIDIA NIM": "NVIDIA NIM 上的模型", "Model": "模型", "Auto": "自动", "Intelligence": "智能分数", "Uptime": "可用率", "Tool calls": "工具调用", "Multi-step": "多步任务", "First token": "首个 token",
+  "Models on NVIDIA NIM": "NVIDIA NIM 上的模型", "Model": "模型", "Auto": "自动", "Epoch score": "Epoch 分数", "AA score": "AA 分数", "no key": "无 key", "Artificial Analysis needs a free key of its own. Add it under “Keys”.": "Artificial Analysis 需要单独的免费 key，请在“密钥”中添加。", "Uptime": "可用率", "Tool calls": "工具调用", "Multi-step": "多步任务", "First token": "首个 token",
   "Tokens/s": "token/秒", "Context": "上下文", "Calls last month": "上月调用次数", "no score": "无分数", "free": "免费", "partner": "合作方", "deprecated": "已弃用", "answer": "次回答", "answers": "次回答",
   "{0} of {1} models": "{1} 个模型中的 {0} 个", "{0} hidden because a filtered value is unknown.": "有 {0} 个因筛选的值未知而隐藏。",
   "{0} of these can only be downloaded, so there is nothing to test.": "其中 {0} 个只能下载，没有可测试的内容。",
   "No model fits these filters. Loosen one of them, or show unknown values.": "没有模型符合这些筛选。请放宽其中一项，或显示未知的值。",
   "Not sorted": "未排序", "Sorted upwards, place {0}": "升序，第 {0} 顺位", "Sorted downwards, place {0}": "降序，第 {0} 顺位", "Clear sorting": "清除排序",
   "Refresh model list": "刷新模型列表", "Reading the list…": "正在读取列表…",
-  "Compare {0}": "对比 {0}", "Compare {0} models": "对比 {0} 个模型", "Four models are the most that can be compared at once.": "一次最多对比四个模型。",
+  "Compare {0}": "对比 {0}", "Compare {0} models": "对比 {0} 个模型", "Compare 1 model": "对比 1 个模型", "{0} models are the most that can be compared at once.": "一次最多对比 {0} 个模型。",
+  "Select the {0} that succeeded": "选择测试成功的 {0} 个", "Press “Test these” first": "请先点“测试这些”", "The tests are still running": "测试仍在进行",
+  "No model passed every test of the last run": "上次测试中没有模型通过全部测试", "All of them are picked already": "它们都已选中", "Picks them for automatic tests. Models picked before stay.": "把它们加入自动测试，之前选择的模型会保留。",
+  "Choose the tests": "选择测试项目", "Tests": "测试项目", "Nothing to test.": "没有可测试的内容。",
+  "About {0} requests for {1} models, {2} min or more at {3} requests a minute.": "{1} 个模型约需 {0} 个请求；按每分钟 {3} 个请求计算，至少 {2} 分钟。", "A context window can take up to 36 requests.": "测一个上下文窗口最多可能用 36 个请求。",
 
   // Figures and best model
   "Answering now": "当前有回答", "{0} checked, the rest not tested": "已检查 {0} 个，其余未测试",
@@ -115,6 +123,8 @@ export const TEXTS = {
 
   // Automatic tests and stored data
   "Automatic tests": "自动测试", "Off": "已关闭", "No model picked yet": "还没有选择模型", "{0} {1} picked": "已选 {0} 个模型", ", about {0} requests a day": "，每天约 {0} 个请求",
+  "{0} of {1} automatic tests done": "自动测试已完成 {0}/{1}", "now testing {0}{1}": "正在测试 {0}{1}", "Waiting for the next test": "等待下一次测试",
+  "Next check in less than a minute": "不到 1 分钟后进行下一次检查", "Next check in {0} min": "{0} 分钟后进行下一次检查",
   "Intervals and stored data": "间隔和已保存的数据", "Add these {0}": "加入这 {0} 个", "Remove all": "全部移除",
   "All filters": "全部筛选", "Fewer filters": "收起筛选", "Remove the filter {0}": "移除筛选：{0}", "Address": "地址",
   "Nothing to recommend yet": "暂无推荐", "No model with these filters answered its latest check. Test them to find out.": "符合筛选的模型中，没有一个在最近一次检查中回答。测试一下就知道。",
@@ -132,9 +142,19 @@ export const TEXTS = {
   "Delete all results of this model? This cannot be undone.": "删除这个模型的全部结果吗？此操作无法恢复。", "Delete results": "删除结果",
 
   // Compare and changes
-  "Select two to four models in {0} to see them side by side.": "请在{0}中选择两到四个模型进行并排对比。", "Remove": "移除", "Remove {0}": "移除 {0}",
-  "Intelligence (ECI)": "智能分数（ECI）", "range {0}–{1}": "范围 {0}–{1}", "Uptime, last 24 hours": "最近 24 小时可用率", "Tool-call success": "工具调用成功率", "Multi-step success": "多步任务成功率",
-  "First token, typical": "首个 token，典型值", "First token, slowest 5%": "首个 token，最慢的 5%", "Tokens per second": "每秒 token 数",
+  "Tick up to {0} models in the Compare column of {1}. While none is ticked, the models picked for automatic tests are shown here.": "请在{1}的“对比”列勾选最多 {0} 个模型。没有勾选时，这里显示自动测试的模型。",
+  "3 hours": "3 小时", "6 hours": "6 小时", "12 hours": "12 小时", "24 hours": "24 小时", "7 days": "7 天", "Period": "时间范围",
+  "Models ticked in the Compare column: {0}.": "在“对比”列勾选的模型：{0} 个。", "No model is ticked, so these are the ones tested automatically.": "没有勾选模型，所以显示自动测试的模型。",
+  "No model is ticked, so these are the {0} with the highest success rate of the {1} tested automatically.": "没有勾选模型，所以显示 {1} 个自动测试的模型中成功率最高的 {0} 个。",
+  "There are no stored tests yet.": "还没有已保存的测试。", "The stored tests begin at {0}; earlier times are grey.": "已保存的测试从 {0} 开始，更早的时间显示为灰色。",
+  "Status over time": "状态随时间的变化", "Side by side": "并排对比", "Time": "时间", "succeeded": "成功", "failed": "失败", "no test": "没有测试", "no answer": "没有回答",
+  "{0} of {1} succeeded ({2})": "{1} 次中成功 {0} 次（{2}）", "{0}: no test in this period": "{0}：这段时间没有测试", "{0}: {1} of {2} tests succeeded": "{0}：{2} 次测试中成功 {1} 次", "1 test": "1 次测试", "{0} tests": "{0} 次测试",
+  "Automatic checks only. Problems of our own quota, key or connection are left out.": "只统计自动检查，不包括我们自己的额度、key 或连接问题。", "automatic checks in this period": "这段时间的自动检查",
+  "Success rate": "成功率", "Number of tests": "测试次数", "Average duration": "平均用时", "First token, average": "首个 token，平均", "Tokens per second, average": "每秒 token 数，平均",
+  "lowest {0}, highest {1}, {2} {3}": "最低 {0}，最高 {1}，{2} {3}", "published range {0} to {1}": "公布的范围：{0} 到 {1}", "{0} tokens, {1}": "{0} token，{1}", "sources say {0}": "各来源的说法：{0}", "sources say {0} to {1}": "各来源的说法：{0} 到 {1}",
+  "Scale from {0} to {1}. The bar is the published range, the mark is the score.": "刻度从 {0} 到 {1}。条形是公布的范围，标记是分数。",  "Remove": "移除",
+  "Intelligence (ECI)": "智能分数（ECI）", "Tool-call success": "工具调用成功率", "Multi-step success": "多步任务成功率",
+  "First token, slowest 5%": "首个 token，最慢的 5%", "Tokens per second": "每秒 token 数",
   "Models that came or went, and values that changed in a source or in our own tests.": "新增或消失的模型，以及在来源或我们的测试中发生变化的值。",
   "Nothing has changed since the first reading. That reading is the starting point.": "自首次读取以来没有变化。首次读取是比较的起点。",
   "New on the list": "新加入列表", "No longer offered": "不再提供", "Offered again": "重新提供",
@@ -167,6 +187,9 @@ export const REASONS = {
 
 /** What tests, readings and the server itself report. Longer patterns stand before the shorter ones they contain. */
 export const DETAILS = {
+  // Choices that are refused
+  "suites must name at least one of {0}": "suites 至少要包含以下一项：{0}", "none of these models can take these tests": "这些模型都不能做这些测试", "compare must be a list of models": "compare 必须是模型列表",
+  "at most {0} models can be compared": "最多对比 {0} 个模型", "compareHours must be one of {0}": "compareHours 必须是以下之一：{0}", "tests must name at least one of {0}": "tests 至少要包含以下一项：{0}",
   // Tests
   "stopped": "已停止", "no data for {0} ms": "{0} 毫秒内没有数据", "not finished after {0} ms": "{0} 毫秒后仍未完成",
   "HTTP 202: the request was queued and no answer was streamed": "HTTP 202：请求已排队，但没有返回回答", "the stream ended before the answer was complete": "回答尚未完成，数据流就结束了",
@@ -194,7 +217,8 @@ export const DETAILS = {
   // Refusals of the local server
   "unknown host name": "未知的主机名", "requests from other websites are refused": "拒绝来自其他网站的请求", "send application/json": "请发送 application/json", "too much data": "数据过多", "not valid JSON": "不是有效的 JSON",
   "minContext must be a whole number": "minContext 必须是整数", "sort must be one of {0}": "sort 必须是以下之一：{0}", "unknown model: {0}": "未知模型：{0}", "unknown model": "未知模型",
-  "give a name of the form publisher/model": "请按 publisher/model 的格式填写名称", "NVIDIA_API_KEY is not set": "没有设置 NVIDIA_API_KEY", "this model is in the catalogue already": "这个模型已在目录中",
+  "give a name of the form publisher/model": "请按 publisher/model 的格式填写名称", "there is no NVIDIA key yet": "还没有 NVIDIA key", "unknown kind of key": "未知的 key 类型", "this does not look like a key": "这看起来不像一个 key",
+  "the provider refuses this key, so it was not saved": "服务商拒绝了这个 key，所以没有保存", "the key could not be checked just now, so it was not saved": "暂时无法验证这个 key，所以没有保存", "this model is in the catalogue already": "这个模型已在目录中",
   "models must be a list of model names": "models 必须是模型名称的列表", "possible tests for {0}: {1}": "{0} 可以进行的测试：{1}", "preset must be one of {0}": "preset 必须是以下之一：{0}", "on must be true or false": "on 必须是 true 或 false",
   "pick at least one model first": "请先选择至少一个模型", "not found": "找不到", "watch must be a list of models that can be tested automatically": "watch 必须是可以自动测试的模型列表",
   "{0}: this interval is not possible": "{0}：不支持这个间隔", "keepDays must be one of {0}": "keepDays 必须是以下之一：{0}"

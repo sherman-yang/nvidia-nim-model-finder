@@ -53,13 +53,37 @@ export NVIDIA_API_KEY="nvapi-..."
 npm start
 ```
 
-Open `http://localhost:4920`. Without a key you see the published data, but nothing is tested. You can create a key at [build.nvidia.com](https://build.nvidia.com).
+Open `http://localhost:4920`. Instead of the `export` line you can also save the key under **Keys** on the page. Without a key you see the published data, but nothing is tested. The next section explains how to get one.
 
-Nothing is tested until you ask for it. Press **Test** in a row, or **Test these** for all models that the filters show. The answer appears in the column "Right now".
+Nothing is tested until you ask for it. Press **Test** in a row, or **Test these** for all models that the filters show. The answer appears in the column "Right now". The menu next to it adds tool calling, capabilities and the context window, and shows how many requests that takes. Afterwards one button picks the models that passed for automatic tests.
 
 Did it find a model for you? [Give this repository a star](https://github.com/sherman-yang/nvidia-nim-model-finder). Many rankings on GitHub depend on stars, so yours helps others with the same question find it.
 
 For uptime and a verdict, tick **Auto** for the models you care about and press **Start**. A verdict needs 20 availability checks, which take about 10 hours at one check every 30 minutes. The app can only measure while it runs.
+
+## API keys
+
+| Key | Needed for | Cost |
+|---|---|---|
+| NVIDIA | Testing models | Free for development |
+| Artificial Analysis | The column "AA score"; optional | Free plan: internal use, organizations with fewer than 150 employees |
+
+**Get the NVIDIA key**
+
+1. Sign in at [build.nvidia.com/settings/api-keys](https://build.nvidia.com/settings/api-keys). You can create an account there.
+2. Create a key and copy it. It starts with `nvapi-`.
+
+**Get the Artificial Analysis key**
+
+1. Open [artificialanalysis.ai/data-api](https://artificialanalysis.ai/data-api) and choose the free API key.
+2. Sign in or sign up, create a key and copy it. Their terms don't allow you to republish the scores.
+
+**Set a key**
+
+- **On the page:** click **Keys** at the top right, paste the key and press **Save**. The app checks it first and uses it at once.
+- **Or in your shell,** before `npm start`: `export NVIDIA_API_KEY="..."` or `export ARTIFICIAL_ANALYSIS_API_KEY="..."`.
+
+If both are set, the key saved on the page is used.
 
 ## Command line
 
@@ -104,7 +128,7 @@ There is no permanent best NVIDIA NIM model for a coding agent, because models c
 
 ### How do I compare NVIDIA NIM models?
 
-NIM Model Finder puts two to four NVIDIA NIM models side by side, with verdict, uptime, tool calls, speed, context window and intelligence score. Tick them in the table and open **Compare**, or run `npm run nim -- compare glm-5.3 minimax-m3.1`. To compare all of them at once, sort the table by one or more columns.
+NIM Model Finder draws up to 12 NVIDIA NIM models side by side: status over time, success rate, speed, context window and intelligence score, for the last 3 hours up to 7 days. Tick them in the table and open **Compare**. In a terminal, `npm run nim -- compare glm-5.3 minimax-m3.1` compares two to four. To compare all of them at once, sort the table by one or more columns.
 
 ### Which NVIDIA NIM models are free?
 
@@ -140,7 +164,7 @@ NIM Model Finder keeps test results for 14 days at first, and you can choose 1, 
 
 ### Where does the intelligence score come from?
 
-The intelligence score is the [Epoch Capabilities Index](https://epoch.ai/eci) by Epoch AI. It rates the model in general, not NVIDIA's hosted copy. Many models have no score, and then the app says so. With your own Artificial Analysis key, their index is shown next to it on your computer.
+The intelligence score is the [Epoch Capabilities Index](https://epoch.ai/eci) by Epoch AI. It rates the model in general, not NVIDIA's hosted copy. Many models have no score, and then the app says so. The table has a second column for the Artificial Analysis index, which fills when you set your own free key and is shown only on your computer. The two scales differ, so compare numbers only within one column.
 
 ### Why is the context window different from the model card?
 
@@ -152,16 +176,16 @@ NIM Model Finder sends no test request until you start a test. The Test button t
 
 ### Is my key or data sent anywhere?
 
-NIM Model Finder sends your NVIDIA key only to NVIDIA. It is read from the environment and never stored. The results stay in a database file on your computer, and the page only answers requests from this computer.
+NIM Model Finder sends your NVIDIA key only to NVIDIA. It comes from the environment or from **Keys** on the page. A key you save on the page is kept as plain text in `data/keys.json`, which only your user account can open and Git ignores. The page never shows it again. The results stay in a database file on your computer, and the page only answers requests from this computer.
 
 ## Settings
 
-Models, intervals, the time to keep results and the language are chosen on the page. Everything else is an environment variable, and all but the keys have a default.
+Models, intervals, the time to keep results, the language and the keys are chosen on the page. Everything else is an environment variable, and all but the keys have a default.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `NVIDIA_API_KEY` | none | Your key; needed for tests |
-| `ARTIFICIAL_ANALYSIS_API_KEY` | none | Optional second intelligence score, shown only on your computer |
+| `NVIDIA_API_KEY` | none | Your key; needed for tests. A key saved under **Keys** on the page goes before it |
+| `ARTIFICIAL_ANALYSIS_API_KEY` | none | Optional second intelligence score, shown only on your computer. **Keys** on the page works for it too |
 | `PORT` | `4920` | Port of the page |
 | `HOST` | `127.0.0.1` | Address the page listens on: `127.0.0.1` or `localhost`, so only this computer can open it |
 | `NIM_DATA_DIR` | `data` | Folder of the history |
