@@ -36,6 +36,34 @@ test("puts a streamed answer together", async () => {
   assert.equal(fake.requests[0].headers.authorization, "Bearer test-key");
 });
 
+test("stops reading after [DONE], even when the server holds the connection open", async () => {
+  let closed = false;
+  const fake = await fakeNim({
+    m: (_body, res) => {
+      res.on("close", () => { closed = true; });
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write(`data: ${JSON.stringify(delta({ content: "Hello" }))}\n\n`);
+      res.write(`data: ${JSON.stringify(delta({}, "stop"))}\n\n`);
+      res.write("data: [DONE]\n\n");
+      // No end: the answer is complete, but the connection stays open.
+    }
+  });
+  const client = new NimClient({
+    baseUrl: `${fake.base}/v1`, apiKey: "test-key", limiter: new Limiter(60_000),
+    idleTimeoutMs: 400, hardTimeoutMs: 5_000, maxRetries429: 1, backoff429Ms: 20
+  });
+  try {
+    const r = await client.chat({ model: "m", messages: [{ role: "user", content: "Hi" }] });
+    assert.equal(r.outcome, "ok");
+    assert.equal(r.content, "Hello");
+    // The client let go of the connection, rather than waiting for the server to close it.
+    for (let i = 0; i < 100 && !closed; i += 1) await new Promise((done) => setTimeout(done, 10));
+    assert.equal(closed, true, "the connection is closed after [DONE]");
+  } finally {
+    await fake.close();
+  }
+});
+
 test("puts split tool calls together", async () => {
   const { r } = await ask((_b, res) => call(res, [["a", { x: 1 }], ["b", { text: "two words" }]]));
   assert.deepEqual(r.toolCalls.map((c) => [c.function.name, JSON.parse(c.function.arguments)]), [["a", { x: 1 }], ["b", { text: "two words" }]]);
