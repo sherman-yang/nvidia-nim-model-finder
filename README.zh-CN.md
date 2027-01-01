@@ -128,7 +128,7 @@ node --disable-warning=ExperimentalWarning src/cli.ts find coding-agent --json
 
 ### 怎样比较 NVIDIA NIM 模型？
 
-NIM Model Finder 可以把最多 12 个 NVIDIA NIM 模型画在一起比较：状态随时间的变化、成功率、速度、上下文窗口和智能分数，时间范围从最近 3 小时到 7 天。在表格中勾选模型并打开**对比**。在终端中，`npm run nim -- compare glm-5.3 minimax-m3.1` 可以对比两到四个模型。想一次比较全部模型，请在表格中按一列或多列排序。
+NIM Model Finder 用一张表比较最多 12 个 NVIDIA NIM 模型：状态随时间变化的条形图、两种智能分数、可用率、工具调用、速度和上下文窗口，时间范围从最近 3 小时到 7 天。在表格中勾选模型并打开**对比**。点击列标题可以按一列或多列排序。在终端中，`npm run nim -- compare glm-5.3 minimax-m3.1` 可以对比两到四个模型。想一次比较全部模型，请在表格中按一列或多列排序。
 
 ### 哪些 NVIDIA NIM 模型是免费的？
 

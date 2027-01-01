@@ -406,6 +406,20 @@ const COLUMNS = [
   ["compare", t`Compare`, (r) => Number(compare.has(r.model.id))]
 ];
 const TEXT = new Set(["name", "now", "where", "verdict"]);
+
+/** Headers that sort: each click takes the next order of its column, and a new column goes behind the others. */
+const sortHeads = (columns, order, change) => columns.map(([k, title]) => {
+  const place = order.findIndex((x) => x.key === k);
+  const now = order[place];
+  // Assistive technology expects this on one header only: the one that matters most.
+  return h("th", {
+    scope: "col", className: `${k === "name" ? "name" : TEXT.has(k) ? "" : "num"} ${now ? "sorted" : ""}`.trim(), "aria-sort": place === 0 ? (now.up ? "ascending" : "descending") : null
+  }, h("button", {
+    type: "button", "data-key": `sort:${k}`, title: !now ? t`Not sorted` : now.up ? t`Sorted upwards, place ${place + 1}` : t`Sorted downwards, place ${place + 1}`,
+    onclick: () => change(clickSort(order, k))
+  }, title, h("span", { className: "arrow", "aria-hidden": "true" }, now ? (now.up ? " ↑" : " ↓") : " ↕", order.length > 1 && now && h("sup", {}, place + 1))));
+});
+const sorted = (rows, order) => sortRows(rows, order, (key, r) => COLUMNS.find(([k]) => k === key)[2](r), (r) => r.model.id);
 const watched = (id) => status?.settings.watch.includes(id) ?? false;
 
 function readFilters(query) {
@@ -585,7 +599,7 @@ async function modelsPage({ query }) {
     const answers = rows.map((r) => [r, fits(r, f)]);
     const unknown = answers.filter(([, a]) => a === "unknown").length;
     const matching = answers.filter(([, a]) => a === "yes" || (f.unknown && a === "unknown")).map(([r]) => r);
-    shown = sortRows(matching, f.sort, (key, r) => COLUMNS.find(([k]) => k === key)[2](r), (r) => r.model.id);
+    shown = sorted(matching, f.sort);
 
     count.textContent = t`${shown.length} of ${rows.length} models`;
     const fixed = shown.filter((r) => !testable(r.model)).length;
@@ -628,17 +642,7 @@ async function modelsPage({ query }) {
     figures.replaceChildren(...keyFigures(rows));
     best.replaceChildren(...bestPick(matching.length ? rows.filter((r) => matching.includes(r)) : []));
     clearSort.hidden = f.sort.length === 0;
-    head.replaceChildren(...COLUMNS.map(([k, title]) => {
-      const place = f.sort.findIndex((x) => x.key === k);
-      const now = f.sort[place];
-      // Assistive technology expects this on one header only: the one that matters most.
-      return h("th", {
-        scope: "col", className: `${k === "name" ? "name" : TEXT.has(k) ? "" : "num"} ${now ? "sorted" : ""}`.trim(), "aria-sort": place === 0 ? (now.up ? "ascending" : "descending") : null
-      }, h("button", {
-        type: "button", "data-key": `sort:${k}`, title: !now ? t`Not sorted` : now.up ? t`Sorted upwards, place ${place + 1}` : t`Sorted downwards, place ${place + 1}`,
-        onclick: () => change({ sort: clickSort(f.sort, k) })
-      }, title, h("span", { className: "arrow", "aria-hidden": "true" }, now ? (now.up ? " ↑" : " ↓") : " ↕", f.sort.length > 1 && now && h("sup", {}, place + 1))));
-    }));
+    head.replaceChildren(...sortHeads(COLUMNS, f.sort, (sort) => change({ sort })));
     body.replaceChildren(...(shown.length ? shown.map(tableRow) : [h("tr", {}, h("td", { colSpan: COLUMNS.length, className: "soft" },
       t`No model fits these filters. Loosen one of them, or show unknown values.`, lookupLine(f.q, message)))]));
     auto.update();
@@ -1024,20 +1028,16 @@ function copyButton(label, text, primary = false) {
 
 // ---------- Compare ----------
 
-function capabilityText(c) {
-  if (c.measured !== null) return [value(c.measured), h("small", {}, t`measured`)];
-  if (c.claims.length === 0) return NONE;
-  const said = new Set(c.claims.map((x) => String(x.value)));
-  return said.size > 1 ? [t`sources disagree`] : [value(c.claims[0].value), h("small", {}, t`claimed, not tested`)];
-}
-
 const PERIODS = [[3, t`3 hours`], [6, t`6 hours`], [12, t`12 hours`], [24, t`24 hours`], [168, t`7 days`]];
 
-async function comparePage() {
+/** The columns next to the status bars. They sort like the same columns of the Models page. */
+const COMPARED = ["score", "aa", "uptime", "tools", "multi", "ttft", "tps", "context"].map((key) => COLUMNS.find(([k]) => k === key));
+
+async function comparePage({ query }) {
   const message = h("span", { className: "problem", role: "alert" });
   const periods = h("div", { className: "chips", role: "group", "aria-label": t`Period` });
   const view = h("div");
-  const open = new Set();
+  let order = readSort(query.get("sort"), null, ["name", ...COMPARED.map(([key]) => key)]);
   let d = await api("compare");
 
   /** Saves the choice first, because the server works out the figures from it. */
@@ -1047,15 +1047,24 @@ async function comparePage() {
     fill();
   }, message);
 
+  const sortBy = (next) => {
+    order = next;
+    const text = writeSort(order);
+    history.replaceState(null, "", `#/compare${text ? `?sort=${text}` : ""}`);
+    fill();
+  };
+
   function fill() {
     hideTip();
     const key = document.activeElement?.getAttribute("data-key");
+    const scrolled = view.querySelector(".scroll")?.scrollLeft ?? 0;
     periods.replaceChildren(h("span", { className: "label" }, t`Period`), ...PERIODS.map(([hours, text]) => h("button", {
       type: "button", className: "chip", "data-key": `period:${hours}`, "aria-pressed": String(d.hours === hours), onclick: () => choose({ compareHours: hours })
     }, text)));
     view.replaceChildren(...(d.models.length === 0
       ? [h("p", { className: "empty" }, rich`Tick up to ${MAX_COMPARED} models in the Compare column of ${h("a", { href: modelsHash }, t`Models`)}. While none is ticked, the models picked for automatic tests are shown here.`)]
-      : [h("p", { className: "under" }, whichModels(d), " ", dataSince(d)), statusChart(d, open), barCharts(d, open), compareTable(d, choose)]));
+      : [h("p", { className: "under" }, whichModels(d), " ", dataSince(d)), compareTable(d, order, sortBy, choose), legend()]));
+    view.querySelector(".scroll")?.scrollTo({ left: scrolled });
     if (key) document.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
   }
 
@@ -1073,134 +1082,78 @@ const whichModels = (d) => (d.picked ? t`Models ticked in the Compare column: ${
 
 const dataSince = (d) => (d.begins === null ? t`There are no stored tests yet.` : Date.parse(d.begins) > d.from ? t`The stored tests begin at ${when(d.begins)}; earlier times are grey.` : "");
 
-function compareTable(d, choose) {
-  const models = d.models.map((x) => x.model);
-  const inPeriod = new Map(d.models.map((x) => [x.model.id, x.stats]));
-  const rate = (r) => (r.rate === null ? NONE : [percent(r.rate), h("small", {}, t`${r.ok} of ${r.total}`)]);
-  const rows = [
-    models.some((m) => m.artificialAnalysis) && ["Artificial Analysis", (m) => m.artificialAnalysis?.value ?? t`no score`],
-    [t`Right now`, nowCell],
-    [t`Tool-call success`, (m) => rate(inPeriod.get(m.id).tools)], [t`Multi-step success`, (m) => rate(inPeriod.get(m.id).multiStep)],
-    [t`First token, slowest 5%`, (m) => seconds(inPeriod.get(m.id).ttftSlowMs)],
-    ...Object.entries(CAPABILITY_NAMES).map(([key, name]) => [name, (m) => capabilityText(m.capabilities[key])]),
-    [t`Labelled “Free Endpoint”`, (m) => (m.freeEndpoint === null ? NONE : value(m.freeEndpoint))],
-    [t`Calls last month`, (m) => m.monthlyCalls?.toLocaleString("en-US") ?? NONE],
-    [t`Released`, (m) => m.releaseDate ?? NONE]
-  ].filter(Boolean);
-  return h("section", { className: "part" }, h("h2", {}, t`Everything else`), h("div", { className: "scroll" }, h("table", { className: "compare" },
-    h("thead", {}, h("tr", {}, h("td"), models.map((m) => h("th", { scope: "col" }, h("div", { className: "who" }, avatar(m), h("div", {}, link(m, m.name), h("small", {}, m.publisher)), d.picked && h("button", {
-      type: "button", "aria-label": t`Remove ${m.id}`, onclick: () => {
-        compare.delete(m.id);
-        void choose({ compare: [...compare] });
-      }
-    }, t`Remove`)))))),
-    h("tbody", {}, rows.map(([name, show]) => h("tr", {}, h("th", { scope: "row" }, name), models.map((m) => h("td", {}, show(m)))))))));
-}
-
-/** A table under a chart that stays open when new results arrive. */
-function openTable(open, name, table) {
-  table.open = open.has(name);
-  table.addEventListener("toggle", () => { if (table.open) open.add(name); else open.delete(name); });
-  return table;
-}
-
 const hover = (el, title, text) => {
   el.addEventListener("pointermove", (e) => showTip(e, title, text));
   el.addEventListener("pointerleave", hideTip);
   return el;
 };
 
-/** One row per model on a shared time axis. Successes stand on top, failures below them with stripes. */
-function statusChart(d, open) {
+/** One row per model: its status over time, then its figures. */
+function compareTable(d, order, sortBy, choose) {
+  const limit = rules.thresholds;
+  // Only uptime and speed follow the period. Tool tests are too rare for a few hours to say much.
+  const rows = sorted(d.models.map(({ columns, model, stats: { uptime, ttftMs, tokensPerSecond } }) =>
+    ({ columns, model: { ...model, stats: { ...model.stats, uptime, ttftMs, tokensPerSecond } } })), order);
+  const scores = rows.map((r) => r.model.intelligence?.value).filter((v) => v !== undefined);
+  const [low, high] = [Math.min(...scores), Math.max(...scores)];
+  const [name, ...others] = sortHeads([COLUMNS.find(([k]) => k === "name"), ...COMPARED], order, sortBy);
+  return h("div", { className: "scroll" }, h("table", { className: "models compared" },
+    h("thead", {}, h("tr", {}, name, h("th", { scope: "col", className: "history" }, h("div", {}, t`Status over time`), timeAxis(d)), others)),
+    h("tbody", {}, rows.map(({ columns, model: m }) => h("tr", {},
+      h("td", { className: "name" }, h("div", { className: "who" }, avatar(m), h("div", {}, h("a", { href: `#/model/${m.id}`, title: m.id }, m.name), h("small", {}, h("span", { className: "pub" }, m.publisher))),
+        d.picked && h("button", {
+          type: "button", className: "drop", title: t`Remove ${m.id}`, "aria-label": t`Remove ${m.id}`, onclick: () => {
+            compare.delete(m.id);
+            void choose({ compare: [...compare] });
+          }
+        }, "×"))),
+      h("td", { className: "history" }, statusBar(d, m, columns)),
+      scoreCell(m, low, high), secondScoreCell(m),
+      rateCell(m.stats.uptime, limit.uptime, limit.minHeartbeats), rateCell(m.stats.tools, limit.tools, limit.minToolTasks), rateCell(m.stats.multiStep, limit.multiStep, limit.minMultiStep),
+      h("td", { className: "num" }, seconds(m.stats.ttftMs)), h("td", { className: "num" }, m.stats.tokensPerSecond ?? NONE), contextCell(m))))));
+}
+
+const dayOf = (at) => new Date(at).toLocaleDateString(locale, { month: "short", day: "numeric" });
+
+/** One piece per stretch of time. Where some checks failed, the piece is split in the same proportion. */
+function statusBar(d, m, columns) {
   const length = d.columnMinutes * 60_000;
   const clockTime = (at) => new Date(at).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
-  const day = (at) => new Date(at).toLocaleDateString(locale, { month: "short", day: "numeric" });
-  const span = (i) => `${d.hours > 24 ? `${day(d.from + i * length)}, ` : ""}${clockTime(d.from + i * length)} – ${clockTime(d.from + (i + 1) * length)}`;
-  const words = ([ok, total]) => (total === 0 ? t`No test` : t`${ok} of ${total} succeeded (${percent(ok / total)})`);
+  const span = (i) => `${d.hours > 24 ? `${dayOf(d.from + i * length)}, ` : ""}${clockTime(d.from + i * length)} – ${clockTime(d.from + (i + 1) * length)}`;
+  const { ok: passed, total: all } = m.stats.uptime;
+  return h("div", { className: "strip", role: "img", "aria-label": all === 0 ? t`${m.name}: no test in this period` : t`${m.name}: ${passed} of ${all} tests succeeded` }, columns.map(([ok, total], i) => {
+    const part = (className, n) => {
+      const el = h("i", { className });
+      el.style.flexGrow = n;
+      return el;
+    };
+    return hover(h("span", {}, ok > 0 && part("ok", ok), total > ok && part("failed", total - ok)),
+      total === 0 ? t`No test` : t`${ok} of ${total} succeeded (${percent(ok / total)})`, span(i));
+  }));
+}
 
-  const row = ({ model: m, columns, stats: { uptime } }) => {
-    const strip = h("div", { className: "strip", role: "img", "aria-label": uptime.total === 0 ? t`${m.name}: no test in this period` : t`${m.name}: ${uptime.ok} of ${uptime.total} tests succeeded` }, columns.map((c, i) => {
-      const [ok, total] = c;
-      const part = (className, n) => {
-        const el = h("i", { className });
-        el.style.flexGrow = n;
-        return el;
-      };
-      return hover(h("span", {}, ok > 0 && part("ok", ok), total > ok && part("failed", total - ok)), words(c), span(i));
-    }));
-    return h("div", { className: "line" }, h("span", { className: "model", title: m.id }, link(m, m.name)), strip,
-      h("span", { className: "sum" }, uptime.rate === null ? t`no test` : h("b", {}, percent(uptime.rate)), uptime.rate !== null && h("small", {}, uptime.total === 1 ? t`1 test` : t`${uptime.total} tests`)));
-  };
-
-  // Marks stand at full hours of the clock, not at the edges of the columns.
+/** Marks stand at full hours of the clock, not at the edges of the pieces. */
+function timeAxis(d) {
   const every = { 3: 1, 6: 1, 12: 2, 24: 4, 168: 24 }[d.hours];
   const axis = h("div", { className: "axis", "aria-hidden": "true" });
   const at = new Date(d.from);
   at.setMinutes(0, 0, 0);
   for (at.setHours(at.getHours() + 1); at.getTime() < d.to; at.setHours(at.getHours() + 1)) {
     if (at.getHours() % every !== 0) continue;
-    const label = h("span", {}, every === 24 ? day(at) : at.toLocaleTimeString(locale, { hour: "numeric" }));
-    label.style.left = `${((at.getTime() - d.from) / (d.to - d.from)) * 100}%`;
+    const label = h("span", {}, every === 24 ? dayOf(at) : at.toLocaleTimeString(locale, { hour: "numeric" }));
+    const place = (at.getTime() - d.from) / (d.to - d.from);
+    // A label at the very edge would stand over the next column.
+    if (place < 0.03 || place > 0.97) continue;
+    label.style.left = `${place * 100}%`;
     axis.append(label);
   }
-  const sample = (className, text) => h("li", {}, h("i", { className }), text);
-  return h("section", { className: "part" }, h("h2", {}, t`Status over time`), h("div", { className: "panel history" },
-    d.models.map(row), h("div", { className: "line" }, h("span", { className: "model" }), axis, h("span", { className: "sum" })),
-    h("ul", { className: "legend" }, sample("ok", t`succeeded`), sample("failed", t`failed`), sample("", t`no test`), h("li", {}, t`Automatic checks only. Problems of our own quota, key or connection are left out.`)),
-    openTable(open, "status", dataTable(t`Show as a table`, [t`Time`, ...d.models.map((x) => x.model.name)],
-      d.models[0].columns.map((_, i) => [span(i), ...d.models.map(({ columns: c }) => (c[i][1] === 0 ? NONE : t`${c[i][0]} of ${c[i][1]}`))]).reverse()))));
+  return axis;
 }
 
-/** Seven small charts, one bar per model, always in the same order. */
-function barCharts(d, open) {
-  const exact = (v, digits = 1) => v.toLocaleString("en-US", { maximumFractionDigits: digits });
-  const time = (ms) => t`${exact(ms / 1000, 2)} s`;
-  const range = (x, show) => (x ? t`lowest ${show(x.low)}, highest ${show(x.high)}, ${x.count} ${x.count === 1 ? t`answer` : t`answers`}` : "");
-  const measuredBy = (key, show) => (x) => (x[key] && { at: x[key].mean, text: show(x[key].mean), more: range(x[key], show) });
-  const sources = (m) => m.context.claims.map((c) => c.value).filter((v) => typeof v === "number");
-
-  const charts = [
-    [t`Success rate`, t`no test`, ({ stats: { uptime: u } }) => (u.rate === null ? null : { at: u.rate, text: percent(u.rate), more: t`${u.ok} of ${u.total}` }), 1],
-    [t`Number of tests`, t`no test`, ({ stats: { uptime: u } }) => (u.total === 0 ? null : { at: u.total, text: exact(u.total), more: t`automatic checks in this period` })],
-    [t`Average duration`, t`no answer`, measuredBy("durationMs", time)],
-    [t`First token, average`, t`no answer`, measuredBy("firstTokenMs", time)],
-    [t`Tokens per second, average`, t`no answer`, measuredBy("tokensPerSecond", exact)],
-    [t`Intelligence (ECI)`, t`no score`, ({ model: { intelligence: i } }) => i && {
-      at: i.value, low: i.low ?? i.value, high: i.high ?? i.value, text: exact(i.value), more: i.low === null || i.high === null ? "" : t`published range ${exact(i.low)} to ${exact(i.high)}`
-    }],
-    [t`Context window`, t`not known`, ({ model: m }) => {
-      const said = sources(m);
-      return m.context.value === null ? null : {
-        at: m.context.value, text: tokens(m.context.value),
-        more: [t`${exact(m.context.value)} tokens, ${t(m.context.basis)}`, said.length > 0 && (Math.min(...said) === Math.max(...said) ? t`sources say ${exact(said[0])}` : t`sources say ${exact(Math.min(...said))} to ${exact(Math.max(...said))}`)].filter(Boolean).join(" · ")
-      };
-    }]
-  ].map(([title, none, read, most]) => ({ title, none, most, values: d.models.map(read) }));
-
-  const draw = ({ title, none, most, values }) => {
-    const known = values.filter(Boolean);
-    // The index has no zero, so its bar is the published range and a mark shows the score.
-    const ranged = known.some((v) => v.low !== undefined);
-    const from = ranged ? Math.floor(Math.min(...known.map((v) => v.low)) - 1) : 0;
-    const to = ranged ? Math.ceil(Math.max(...known.map((v) => v.high)) + 1) : most ?? Math.max(...known.map((v) => v.at), 0);
-    const share = (v) => (to > from ? ((v - from) / (to - from)) * 100 : 0);
-    const bar = (v) => {
-      const el = h("i", { className: ranged ? "range" : v.at === 0 ? "zero" : "" });
-      el.style.left = `${ranged ? share(v.low) : 0}%`;
-      el.style.width = `${ranged ? share(v.high) - share(v.low) : share(v.at)}%`;
-      const dot = ranged && h("u");
-      if (dot) dot.style.left = `${share(v.at)}%`;
-      return h("span", { className: "track" }, el, dot);
-    };
-    return h("div", { className: "panel small-chart" }, h("h3", {}, title), values.map((v, i) => {
-      const m = d.models[i].model;
-      const line = h("div", { className: "line" }, h("span", { className: "model", title: m.id }, m.name), v ? bar(v) : h("span", { className: "track none" }), h("span", { className: v ? "sum" : "sum soft" }, v ? v.text : none));
-      return v ? hover(line, `${m.name}: ${v.text}`, v.more) : line;
-    }), ranged && h("p", { className: "hint" }, t`Scale from ${from} to ${to}. The bar is the published range, the mark is the score.`));
-  };
-  const cell = (v, none) => (v ? [v.text, v.more && h("small", {}, v.more)] : none);
-  return h("section", { className: "part" }, h("h2", {}, t`Side by side`), h("div", { className: "charts" }, charts.map(draw)),
-    openTable(open, "bars", dataTable(t`Show as a table`, [t`Model`, ...charts.map((c) => c.title)], d.models.map((x, i) => [x.model.name, ...charts.map((c) => cell(c.values[i], c.none))]))));
+function legend() {
+  const sample = (className, text) => h("li", {}, h("i", { className }), text);
+  return h("ul", { className: "legend" }, sample("ok", t`succeeded`), sample("failed", t`failed`), sample("", t`no test`),
+    h("li", {}, t`Bars and uptime: automatic checks only, without problems of our own quota, key or connection. The period applies to the bars, uptime and speed, not to the other columns.`));
 }
 
 // ---------- Changes ----------

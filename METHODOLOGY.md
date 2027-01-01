@@ -94,7 +94,7 @@ The backups come from other publishers if possible, because models of one publis
 
 ## What the Compare page shows
 
-The success rate and the status over time count the automatic checks of the chosen period, without problems of our own quota, key or connection. Duration, first token and tokens per second are averages of every successful check in that period, including those you started yourself. The intelligence score and the context window do not depend on the period.
+One table: the status over time of each model, and next to it the same figures as on the Models page. The chosen period applies to the status bar, the uptime and the speed; the other columns use all stored results. The status bar and the uptime count automatic checks, without problems of our own quota, key or connection. First token and tokens per second are typical values (medians) of every successful check in that period, including those you started yourself.
 
 A model **succeeded** in a run of "Test these" when it passed every ticked test that it can take. Quick test: it answered. Tool calling: its tool calls and multi-step tasks in this run are at least usable. Capabilities: the test learned something. Context window: a size was measured, or a lower limit for it.
 

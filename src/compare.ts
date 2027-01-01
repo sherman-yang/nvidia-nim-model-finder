@@ -1,24 +1,18 @@
 // What the Compare page draws: one period, cut into columns of equal length, for a handful of models.
-import type { Probe, Store } from "./db.ts";
+import type { Store } from "./db.ts";
 import { OURS } from "./errors.ts";
 import { MAX_COMPARED, readSettings } from "./settings.ts";
-import { allViews, buildView, DAY, isCheck } from "./view.ts";
+import { allViews, buildView, DAY } from "./view.ts";
 import type { ModelView } from "./view.ts";
 
 const MINUTE = 60_000;
 /** Minutes per column for each period in hours. */
 export const COLUMN_MINUTES: Record<number, number> = { 3: 30, 6: 30, 12: 30, 24: 60, 168: 360 };
 
-/** The mean with its extremes, or null without a single value. */
-export interface Spread { mean: number; low: number; high: number; count: number }
-
 export interface Compared {
   model: ModelView;
   /** Automatic checks per column, oldest first: how many succeeded, and how many there were. */
   columns: Array<[ok: number, total: number]>;
-  durationMs: Spread | null;
-  firstTokenMs: Spread | null;
-  tokensPerSecond: Spread | null;
   /** The figures of the model page, for this period only. */
   stats: ModelView["stats"];
 }
@@ -35,12 +29,6 @@ export interface Comparison {
   /** How many models there were to choose from. */
   outOf: number;
   models: Compared[];
-}
-
-function spread(values: Array<number | null>): Spread | null {
-  const known = values.filter((v): v is number => v !== null);
-  if (known.length === 0) return null;
-  return { mean: known.reduce((a, b) => a + b, 0) / known.length, low: Math.min(...known), high: Math.max(...known), count: known.length };
 }
 
 export function comparison(store: Store, now = Date.now()): Comparison {
@@ -65,15 +53,8 @@ export function comparison(store: Store, now = Date.now()): Comparison {
       column[1] += 1;
       if (p.outcome === "ok") column[0] += 1;
     }
-    const answered = probes.filter((p: Probe) => isCheck(p) && p.outcome === "ok");
     const model = views.get(id)!;
-    return {
-      model, columns,
-      durationMs: spread(answered.map((p) => p.totalMs)),
-      firstTokenMs: spread(answered.map((p) => p.ttftMs)),
-      tokensPerSecond: spread(answered.map((p) => p.tokensPerSecond)),
-      stats: buildView(model, [], [], probes, now).stats
-    };
+    return { model, columns, stats: buildView(model, [], [], probes, now).stats };
   });
   if (ticked.length === 0 && models.length > MAX_COMPARED) {
     const rate = (m: Compared) => m.stats.uptime.rate ?? -1;

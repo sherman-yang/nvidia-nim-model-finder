@@ -128,7 +128,7 @@ There is no permanent best NVIDIA NIM model for a coding agent, because models c
 
 ### How do I compare NVIDIA NIM models?
 
-NIM Model Finder draws up to 12 NVIDIA NIM models side by side: status over time, success rate, speed, context window and intelligence score, for the last 3 hours up to 7 days. Tick them in the table and open **Compare**. In a terminal, `npm run nim -- compare glm-5.3 minimax-m3.1` compares two to four. To compare all of them at once, sort the table by one or more columns.
+NIM Model Finder shows up to 12 NVIDIA NIM models in one table: a status bar over time, both intelligence scores, uptime, tool calling, speed and context window, for the last 3 hours up to 7 days. Tick them in the table and open **Compare**. Click the column headers to sort by one or more of them. In a terminal, `npm run nim -- compare glm-5.3 minimax-m3.1` compares two to four. To compare all of them at once, sort the table by one or more columns.
 
 ### Which NVIDIA NIM models are free?
 

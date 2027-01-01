@@ -34,9 +34,7 @@ test("the rate counts automatic checks, the speed every answer, and nothing from
   const [m] = c.models;
   assert.deepEqual(m.columns, [[1, 1], [0, 0], [0, 0], [0, 0], [0, 0], [0, 1]]);
   assert.deepEqual(m.stats.uptime, { ok: 1, total: 2, rate: 0.5 });
-  assert.deepEqual(m.durationMs, { mean: 2000, low: 1000, high: 3000, count: 2 });
-  assert.deepEqual(m.firstTokenMs, { mean: 200, low: 100, high: 300, count: 2 });
-  assert.deepEqual(m.tokensPerSecond, { mean: 60, low: 50, high: 70, count: 2 });
+  assert.deepEqual([m.stats.ttftMs, m.stats.ttftCount, m.stats.tokensPerSecond], [100, 2, 50]);
   store.close();
 });
 
@@ -58,6 +56,6 @@ test("nothing chosen and nothing tested is not an error", () => {
   assert.deepEqual([comparison(store, NOW).models, comparison(store, NOW).begins], [[], null]);
   store.saveSetting("settings", { compare: ["x/m0"] });
   const [m] = comparison(store, NOW).models;
-  assert.deepEqual([m.durationMs, m.stats.uptime.rate, m.columns.length], [null, null, 24]);
+  assert.deepEqual([m.stats.ttftMs, m.stats.uptime.rate, m.columns.length], [null, null, 24]);
   store.close();
 });

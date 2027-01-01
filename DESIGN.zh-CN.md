@@ -34,7 +34,7 @@ NIM API ── tests ── probes ──┘       │
 | `src/monitor.ts` | 运行你启动的测试、自动测试和清理 |
 | `src/settings.ts` | 你在页面上的选择：模型、间隔、保留时间、测试项目和对比 |
 | `src/view.ts` | 汇总一个模型的全部信息 |
-| `src/compare.ts` | 计算“对比”页在一段时间内的图表 |
+| `src/compare.ts` | 计算“对比”页在一段时间内的数据 |
 | `src/rules.ts` | 把信息变成附带理由的结论 |
 | `src/snippets.ts` | 模型的示例代码 |
 | `src/server.ts` | 供本机使用的页面和 JSON API |

@@ -59,12 +59,11 @@ export const TEXTS = {
   "Context window, at least": "上下文窗口下限", "Output limit": "输出上限", "Free endpoint": "免费端点", "Endpoints": "端点", "Deprecated": "已弃用",
   "Test": "测试", "Test {0}": "测试 {0}", "Test these {0}": "测试这 {0} 个", "Test {0} automatically": "自动测试 {0}", "Test now": "立即测试", "Check the address": "检查地址", "Test everything": "全部测试", "Stop": "停止", "Start": "开始",
   "Tests done": "已完成的测试", " {0} of {1} tests done ": " 已完成 {0}/{1} 个测试 ",
- 
   "Add your NVIDIA key under “Keys” first": "请先在“密钥”中添加 NVIDIA key", "To run tests, add your NVIDIA key under “Keys”. ": "要运行测试，请在“密钥”中添加 NVIDIA key。",
 
   // Sources
   "NVIDIA model list": "NVIDIA 模型列表", "NVIDIA model page": "NVIDIA 模型页面", "NVIDIA catalogue": "NVIDIA 目录", "NVIDIA service list": "NVIDIA 服务列表", "our test": "我们的测试",
-  "claimed": "宣称值", "measured": "实测", "at least": "至少", "claimed, not tested": "宣称值，未测试", "sources disagree": "来源不一致", "not known": "未知", "not yet": "尚未测量",
+  "claimed": "宣称值", "measured": "实测", "at least": "至少", "not known": "未知", "not yet": "尚未测量",
   "not seen": "未出现", "on by default": "默认开启", "can be switched on": "可以开启",
 
   // Filters
@@ -94,6 +93,7 @@ export const TEXTS = {
   "Optional. Fills the column “AA score”. Free for internal use, not for republishing.": "可选，用于填充“AA 分数”列。免费供内部使用，不得再次公开。",
   "Keys saved here are kept as plain text in {0}, a file only your user account can open. Each key is sent only to its own provider.": "在这里保存的 key 以明文存放在 {0}，只有你的用户账号能打开这个文件。每个 key 只发送给它自己的服务商。",
 
+  "Bars and uptime: automatic checks only, without problems of our own quota, key or connection. The period applies to the bars, uptime and speed, not to the other columns.": "条形图和可用率只统计自动检查，不包括我们自己的额度、key 或连接问题。时间范围只影响条形图、可用率和速度，不影响其他列。",
   // Table
   "Models on NVIDIA NIM": "NVIDIA NIM 上的模型", "Model": "模型", "Auto": "自动", "Epoch score": "Epoch 分数", "AA score": "AA 分数", "no key": "无 key", "Artificial Analysis needs a free key of its own. Add it under “Keys”.": "Artificial Analysis 需要单独的免费 key，请在“密钥”中添加。", "Uptime": "可用率", "Tool calls": "工具调用", "Multi-step": "多步任务", "First token": "首个 token",
   "Tokens/s": "token/秒", "Context": "上下文", "Calls last month": "上月调用次数", "no score": "无分数", "free": "免费", "partner": "合作方", "deprecated": "已弃用", "answer": "次回答", "answers": "次回答",
@@ -147,14 +147,11 @@ export const TEXTS = {
   "Models ticked in the Compare column: {0}.": "在“对比”列勾选的模型：{0} 个。", "No model is ticked, so these are the ones tested automatically.": "没有勾选模型，所以显示自动测试的模型。",
   "No model is ticked, so these are the {0} with the highest success rate of the {1} tested automatically.": "没有勾选模型，所以显示 {1} 个自动测试的模型中成功率最高的 {0} 个。",
   "There are no stored tests yet.": "还没有已保存的测试。", "The stored tests begin at {0}; earlier times are grey.": "已保存的测试从 {0} 开始，更早的时间显示为灰色。",
-  "Status over time": "状态随时间的变化", "Side by side": "并排对比", "Time": "时间", "succeeded": "成功", "failed": "失败", "no test": "没有测试", "no answer": "没有回答",
-  "{0} of {1} succeeded ({2})": "{1} 次中成功 {0} 次（{2}）", "{0}: no test in this period": "{0}：这段时间没有测试", "{0}: {1} of {2} tests succeeded": "{0}：{2} 次测试中成功 {1} 次", "1 test": "1 次测试", "{0} tests": "{0} 次测试",
-  "Automatic checks only. Problems of our own quota, key or connection are left out.": "只统计自动检查，不包括我们自己的额度、key 或连接问题。", "automatic checks in this period": "这段时间的自动检查",
-  "Success rate": "成功率", "Number of tests": "测试次数", "Average duration": "平均用时", "First token, average": "首个 token，平均", "Tokens per second, average": "每秒 token 数，平均",
-  "lowest {0}, highest {1}, {2} {3}": "最低 {0}，最高 {1}，{2} {3}", "published range {0} to {1}": "公布的范围：{0} 到 {1}", "{0} tokens, {1}": "{0} token，{1}", "sources say {0}": "各来源的说法：{0}", "sources say {0} to {1}": "各来源的说法：{0} 到 {1}",
-  "Scale from {0} to {1}. The bar is the published range, the mark is the score.": "刻度从 {0} 到 {1}。条形是公布的范围，标记是分数。",  "Remove": "移除",
+  "Status over time": "状态随时间的变化", "succeeded": "成功", "failed": "失败", "no test": "没有测试",
+  "{0} of {1} succeeded ({2})": "{1} 次中成功 {0} 次（{2}）", "{0}: no test in this period": "{0}：这段时间没有测试", "{0}: {1} of {2} tests succeeded": "{0}：{2} 次测试中成功 {1} 次",
+  "Remove": "移除",
   "Intelligence (ECI)": "智能分数（ECI）", "Tool-call success": "工具调用成功率", "Multi-step success": "多步任务成功率",
-  "First token, slowest 5%": "首个 token，最慢的 5%", "Tokens per second": "每秒 token 数",
+  "Tokens per second": "每秒 token 数",
   "Models that came or went, and values that changed in a source or in our own tests.": "新增或消失的模型，以及在来源或我们的测试中发生变化的值。",
   "Nothing has changed since the first reading. That reading is the starting point.": "自首次读取以来没有变化。首次读取是比较的起点。",
   "New on the list": "新加入列表", "No longer offered": "不再提供", "Offered again": "重新提供",

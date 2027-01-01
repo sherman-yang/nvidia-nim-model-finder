@@ -34,7 +34,7 @@ NIM API ── tests ── probes ──┘       │
 | `src/monitor.ts` | Runs the tests you start, the automatic ones, and the clean-up |
 | `src/settings.ts` | What you choose on the page: models, intervals, keeping time, tests and the comparison |
 | `src/view.ts` | Joins everything known about a model |
-| `src/compare.ts` | Works out the charts of the Compare page for one period |
+| `src/compare.ts` | Works out the figures of the Compare page for one period |
 | `src/rules.ts` | Turns it into verdicts with reasons |
 | `src/snippets.ts` | Example code for a model |
 | `src/server.ts` | Page and JSON API for this computer |

@@ -7,7 +7,7 @@
 - A filter for the models picked for automatic tests, and a button that removes the ones that keep failing
 - A new look for every page: the best model at the top, the main filters in one row, bars under the rates, and a badge for each publisher
 - Automatic tests of tool calling every 3 hours, and of capabilities and context every day. Results are kept for 14 days at first
-- Charts on the Compare page for up to 12 models: status over time, success rate, speed, intelligence and context window, for the last 3 hours up to 7 days
+- The Compare page is one table for up to 12 models: a status bar over time next to scores, uptime, tool calling, speed and context window, for the last 3 hours up to 7 days, sorted by one or several columns
 - A choice of tests for "Test these", with the number of requests and the shortest time, and a button that picks the models that passed for automatic tests
 - The backup models at the top of the page are easier to see, and the smartest and the fastest model have a button that copies the model ID
 - Keys on the page: save, check and remove the NVIDIA and Artificial Analysis keys without a restart
