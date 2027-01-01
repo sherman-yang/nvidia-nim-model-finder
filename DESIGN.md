@@ -69,4 +69,4 @@ The first reading of a source is the starting point and brings no news. A failed
 
 ## Checks
 
-`npm run check` checks the types. `npm test` runs the tests against a local stand-in for the API that answers like the real one, including its known error texts. The tests need no key and use no quota. One test compares the English and Chinese documents. GitHub runs both on Linux and macOS for every push to `main` and every pull request.
+`npm run check` checks the types. `npm test` runs the tests against a local stand-in for the API that answers like the real one, including its known error texts. The tests need no key and use no quota. One test compares the English and Chinese documents.

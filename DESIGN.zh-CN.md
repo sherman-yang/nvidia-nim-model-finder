@@ -69,4 +69,4 @@ NIM API ── tests ── probes ──┘       │
 
 ## 检查
 
-`npm run check` 检查类型。`npm test` 用一个本地替身运行测试，它像真实 API 一样回答，包括已知的报错文字。测试不需要 key，也不消耗额度。其中一项测试会比较中英文文档。每次推送到 `main` 和每个 pull request，GitHub 都会在 Linux 和 macOS 上运行这两项。
+`npm run check` 检查类型。`npm test` 用一个本地替身运行测试，它像真实 API 一样回答，包括已知的报错文字。测试不需要 key，也不消耗额度。其中一项测试会比较中英文文档。
