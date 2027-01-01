@@ -2,7 +2,7 @@
 
 [中文](CHANGELOG.zh-CN.md)
 
-## Unreleased
+## 2.1.1 (2027-01-01)
 
 - Fixed: a complete answer no longer counts as a timeout or a broken stream when the server keeps the connection open or drops it after the end of the answer
 - Fixed: an address that is not a path on this server, such as `//`, answers 404 instead of an error 500 or a page

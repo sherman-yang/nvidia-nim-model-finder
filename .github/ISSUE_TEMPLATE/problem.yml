@@ -25,7 +25,7 @@ body:
     attributes:
       label: Version, Node.js and system
       description: The version is in package.json. "node --version" shows the one of Node.js.
-      placeholder: 2.1.0, Node.js 22.18, macOS
+      placeholder: 2.1.1, Node.js 22.18, macOS
   - type: checkboxes
     id: private
     attributes:
