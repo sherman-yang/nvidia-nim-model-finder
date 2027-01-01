@@ -6,7 +6,7 @@ This page says what NIM Model Finder measures, how it counts, and what the numbe
 
 ## Which period counts
 
-All figures use the period you choose on the page: the last 1, 3, 7, 14 or 30 days, 14 at first. Hosted models change quickly, so older results say little about today. They are deleted, and a measured value that is too old gives way to the claimed one.
+All figures use the period you choose on the page: the last 1, 3, 7, 14 or 30 days, 14 at first. Hosted models change quickly, so older results say little about today. They are deleted, and a measured value that is too old gives way to the claimed one. A model that leaves NVIDIA's list disappears from the page at once, and its data is deleted a day later.
 
 ## Principles
 
@@ -86,7 +86,7 @@ The hosted API does not publish the deployed window, so the app asks for it:
 | Tool-call success | 95% | 80% | 13 |
 | Multi-step success | 90% | 65% | 3 |
 
-A model is **Recommended** when every rule of the preset is good, and **Usable with limits** when at least one is only usable. Below that the verdict is **Avoid**. A context window that is only claimed counts as a limit. If a rule has too few samples, the verdict is **Not enough data**. A model that lacks something the preset needs **does not fit**. A model that NVIDIA lists but answers with "not found" is marked Avoid at once.
+A model is **Recommended** when every rule of the preset is good, and **Usable with limits** when at least one is only usable. Below that the verdict is **Avoid**. A context window that is only claimed counts as a limit. If a rule has too few samples, the verdict is **Not enough data**. Until then the page shows an early result: the best model that fits your filters and answered its latest check. A model that lacks something the preset needs **does not fit**. A model that NVIDIA lists but answers with "not found" is marked Avoid at once.
 
 These limits are our choice, not a standard. They are in [rules/presets.json](rules/presets.json).
 
