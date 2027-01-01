@@ -75,6 +75,13 @@ test("serves the page and nothing outside of it", () => run(async ({ port }) => 
   for (const path of ["/../package.json", "/%2e%2e/package.json", "/data/history.sqlite"]) assert.equal((await request(port, path)).status, 404, path);
 }));
 
+test("answers an address that is not a path on this server with 404", () => run(async ({ port }) => {
+  // `//` has no host for `new URL` to fall back on, and `//host/path` names another site.
+  for (const path of ["//", "//evil.example/web", "*", "http://evil.example/web"]) {
+    assert.equal((await request(port, path)).status, 404, path);
+  }
+}));
+
 test("refuses other websites, other host names and forms", () => run(async ({ port, monitor }) => {
   assert.equal((await request(port, "/api/status", { headers: { Host: "evil.example" } })).status, 403);
   assert.equal((await post(port, "/api/test", { models: ["x/chat"], suite: "all" }, { Origin: "https://evil.example" })).status, 403);
